@@ -367,31 +367,14 @@ export function readDB(): DBStructure {
   return db;
 }
 
-/**
- * On Vercel cold start, /tmp is empty. Call this before serving feed/profile
- * so we pull the latest cloud snapshot when local looks empty.
- */
+/** Load the authoritative Supabase snapshot before serving or mutating state. */
 export async function ensureDbHydrated(): Promise<DBStructure> {
   const current = readDB();
-  const hasCloud = !!(process.env.SUPABASE_URL || process.env.GCS_BUCKET_NAME);
-  if (!hasCloud) return current;
+  const hasSupabase = !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  if (!hasSupabase || hasHydratedRemoteState()) return current;
 
-  const looksEmpty =
-    (current.posts?.length || 0) === 0 &&
-    (current.profiles?.length || 0) <= 1 &&
-    (current.chatMessages?.length || 0) === 0;
-
-  if (!looksEmpty) return current;
-
-  try {
-    await Promise.allSettled([syncDbFromSupabase(), (async () => {
-      // GCS restore is in server.ts — optional light path via env file already handled at boot
-    })()]);
-    memoryDbCache = null;
-    return readDB();
-  } catch (_) {
-    return current;
-  }
+  await syncDbFromSupabase();
+  return readDB();
 }
 
 function getCleanSupabaseBaseUrl(url: string | undefined): string {

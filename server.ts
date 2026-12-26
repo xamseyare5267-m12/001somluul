@@ -426,10 +426,9 @@ async function startServer() {
       console.warn(`[FileHub DB] Remote restore timed out after ${ms}ms — serving with local/cache; background sync continues.`);
       // Keep restoring in background so warm instances eventually get full data
       syncDbFromSupabase()
-        .then(() => { invalidateDbCache(); try { readDB(); } catch (_) {} })
+        .then(() => { try { readDB(); } catch (_) {} })
         .catch(() => {});
     } else if (result === 'done') {
-      invalidateDbCache();
       try { readDB(); } catch (_) {}
       console.log('[FileHub DB] Remote database restore completed before API startup.');
     } else {
@@ -2824,7 +2823,15 @@ async function startServer() {
     });
   });
 
-  app.post('/api/posts', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/posts', async (req, res, next) => {
+    try {
+      await ensureDbHydrated();
+      next();
+    } catch (error: any) {
+      console.error('[Posts] Could not load cloud state before publishing:', error?.message || error);
+      res.status(503).json({ error: 'Xogta cloud-ka lama soo celin karin. Fadlan mar kale isku day.' });
+    }
+  }, authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     let { content, mediaType, mediaUrl, mediaList } = req.body;
     if (!content && !mediaUrl && (!mediaList || mediaList.length === 0)) {
       res.status(400).json({ error: 'Fadlan qor qoraal ama soo geli sawir/muuqaal.' });
