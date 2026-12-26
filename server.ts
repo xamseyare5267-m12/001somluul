@@ -6,6 +6,7 @@ import crypto from 'crypto';
 import multer from 'multer';
 import jwt from 'jsonwebtoken';
 import axios from 'axios';
+import { sendNotification, setVapidDetails } from 'web-push';
 import { Storage } from '@google-cloud/storage';
 import nodemailer from 'nodemailer';
 import {
@@ -4914,8 +4915,166 @@ app.get('/api/groups/:id/posts', authMiddleware, (req: AuthenticatedRequest, res
   });
 
 
+  const getVapidConfig = () => {
+    const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
+    const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+    if (!publicKey || !privateKey) return null;
+    return {
+      publicKey,
+      privateKey,
+      subject: process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@somluul.com',
+    };
+  };
+
+  app.get('/api/push/config', (_req: Request, res: Response) => {
+    const config = getVapidConfig();
+    res.json({ enabled: !!config, publicKey: config?.publicKey || null });
+  });
+
+  app.post('/api/push/subscriptions', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const config = getVapidConfig();
+    if (!config) {
+      res.status(503).json({ error: 'Wicitaannada ogeysiiskooda wali lama diyaarin.' });
+      return;
+    }
+
+    const subscription = req.body || {};
+    let parsedEndpoint: URL | null = null;
+    let endpointHost = '';
+    try {
+      parsedEndpoint = new URL(subscription.endpoint);
+      endpointHost = parsedEndpoint.hostname.toLowerCase();
+    } catch (_) {
+      endpointHost = '';
+    }
+    const trustedPushHost = parsedEndpoint?.protocol === 'https:' &&
+      !parsedEndpoint.username &&
+      !parsedEndpoint.password &&
+      (!parsedEndpoint.port || parsedEndpoint.port === '443') &&
+      (endpointHost === 'fcm.googleapis.com' ||
+      endpointHost === 'android.googleapis.com' ||
+      endpointHost === 'web.push.apple.com' ||
+      endpointHost.endsWith('.push.services.mozilla.com') ||
+      endpointHost.endsWith('.push.apple.com') ||
+      endpointHost === 'notify.windows.com' ||
+      endpointHost.endsWith('.notify.windows.com'));
+    if (
+      typeof subscription.endpoint !== 'string' ||
+      subscription.endpoint.length > 4096 ||
+      !subscription.endpoint.startsWith('https://') ||
+      !trustedPushHost ||
+      typeof subscription.keys?.p256dh !== 'string' ||
+      subscription.keys.p256dh.length === 0 ||
+      subscription.keys.p256dh.length > 256 ||
+      typeof subscription.keys?.auth !== 'string' ||
+      subscription.keys.auth.length === 0 ||
+      subscription.keys.auth.length > 256
+    ) {
+      res.status(400).json({ error: 'Push subscription sax ma aha.' });
+      return;
+    }
+
+    const db = readDB() as any;
+    if (!Array.isArray(db.pushSubscriptions)) db.pushSubscriptions = [];
+    const existing = db.pushSubscriptions.find((item: any) => item.endpoint === subscription.endpoint);
+    const savedSubscription = {
+      id: existing?.id || generateId(),
+      userId: req.user!.id,
+      endpoint: subscription.endpoint,
+      keys: {
+        p256dh: subscription.keys.p256dh,
+        auth: subscription.keys.auth,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    if (existing) {
+      Object.assign(existing, savedSubscription);
+    } else {
+      db.pushSubscriptions.push(savedSubscription);
+    }
+
+    try {
+      await writeDBAsync(db);
+      res.status(201).json({ success: true });
+    } catch (error) {
+      console.error('[Web Push] Could not save subscription:', error);
+      res.status(503).json({ error: 'Ogeysiiska lama keydin karin. Mar kale isku day.' });
+    }
+  });
+
+  app.delete('/api/push/subscriptions', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const endpoint = req.body?.endpoint;
+    if (typeof endpoint !== 'string' || !endpoint) {
+      res.status(400).json({ error: 'Push endpoint ayaa loo baahan yahay.' });
+      return;
+    }
+    const db = readDB() as any;
+    db.pushSubscriptions = (db.pushSubscriptions || []).filter(
+      (item: any) => item.userId !== req.user!.id || item.endpoint !== endpoint,
+    );
+    try {
+      await writeDBAsync(db);
+      res.json({ success: true });
+    } catch (error) {
+      console.error('[Web Push] Could not remove subscription:', error);
+      res.status(503).json({ error: 'Ogeysiiska lama damin karin. Mar kale isku day.' });
+    }
+  });
+
+  const sendIncomingCallPush = async (targetUserId: string, fromName: string, callType: string, roomId: string) => {
+    const config = getVapidConfig();
+    if (!config) return;
+
+    try {
+      setVapidDetails(config.subject, config.publicKey, config.privateKey);
+    } catch (error) {
+      console.error('[Web Push] VAPID configuration is invalid:', error);
+      return;
+    }
+
+    const subscriptions = ((readDB() as any).pushSubscriptions || [])
+      .filter((item: any) => item.userId === targetUserId);
+    if (!subscriptions.length) return;
+
+    const isVideo = callType === 'video';
+    const staleEndpoints: string[] = [];
+    await Promise.all(subscriptions.map(async (subscription: any) => {
+      try {
+        await sendNotification(
+          { endpoint: subscription.endpoint, keys: subscription.keys },
+          JSON.stringify({
+            title: isVideo ? 'Wicitaan muuqaal ah oo soo galaya' : 'Wicitaan cod ah oo soo galaya',
+            body: `${fromName} ayaa ku soo wacaya.`,
+            tag: `incoming-call-${roomId}`,
+            requireInteraction: true,
+            data: { url: '/?tab=messenger', roomId, callType: isVideo ? 'video' : 'voice' },
+          }),
+          { TTL: 60, urgency: 'high', timeout: 5000 },
+        );
+      } catch (error: any) {
+        if (error?.statusCode === 404 || error?.statusCode === 410) {
+          staleEndpoints.push(subscription.endpoint);
+        } else {
+          console.error('[Web Push] Incoming call notification failed:', error);
+        }
+      }
+    }));
+
+    if (staleEndpoints.length) {
+      const db = readDB() as any;
+      db.pushSubscriptions = (db.pushSubscriptions || []).filter(
+        (item: any) => !staleEndpoints.includes(item.endpoint),
+      );
+      try {
+        await writeDBAsync(db);
+      } catch (error) {
+        console.error('[Web Push] Could not clean up expired subscriptions:', error);
+      }
+    }
+  };
+
   // ========== WebRTC SIGNALING (offer/answer/ICE via DB poll) ==========
-  app.post('/api/webrtc/signal', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/webrtc/signal', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     const { roomId, type, sdp, candidate, targetUserId, callType, fromName } = req.body || {};
     if (!roomId || !type) {
       res.status(400).json({ error: 'roomId and type required' });
@@ -4964,11 +5123,20 @@ app.get('/api/groups/:id/posts', authMiddleware, (req: AuthenticatedRequest, res
       }
     }
 
-    writeDB(db);
+    try {
+      await writeDBAsync(db);
+    } catch (error) {
+      console.error('[WebRTC] Could not persist call signal:', error);
+      res.status(503).json({ error: 'Wicitaanka lama keydin karin. Mar kale isku day.' });
+      return;
+    }
+    if (type === 'offer' && targetUserId) {
+      await sendIncomingCallPush(targetUserId, resolvedName, callType || 'voice', roomId);
+    }
     res.json({ success: true, signal });
   });
 
-  app.get('/api/webrtc/signal', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  app.get('/api/webrtc/signal', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     // roomId optional: when omitted, return ALL pending signals targeted at this user
     // (needed so callee sees incoming call even if they are not inside that chat room)
     const roomId = (req.query.roomId as string) || '';
@@ -5002,7 +5170,15 @@ app.get('/api/groups/:id/posts', authMiddleware, (req: AuthenticatedRequest, res
       if (!Array.isArray(s.consumedBy)) s.consumedBy = [];
       if (!s.consumedBy.includes(me)) s.consumedBy.push(me);
     });
-    if (pending.length) writeDB(db);
+    if (pending.length) {
+      try {
+        await writeDBAsync(db);
+      } catch (error) {
+        console.error('[WebRTC] Could not mark call signals as consumed:', error);
+        res.status(503).json({ error: 'Wicitaanka lama cusboonaysiin karin. Mar kale isku day.' });
+        return;
+      }
+    }
     res.json({ signals: pending });
   });
 

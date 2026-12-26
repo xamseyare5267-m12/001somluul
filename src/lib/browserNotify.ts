@@ -1,7 +1,7 @@
 /**
  * Browser / OS notifications for SomLuul.
  * Works when the tab is open or in the background (via Service Worker).
- * True closed-app push needs Web Push + VAPID (optional later).
+ * Closed-app incoming-call push is delivered separately through Web Push + VAPID.
  */
 
 const PERM_KEY = 'somluul_notif_perm_asked';

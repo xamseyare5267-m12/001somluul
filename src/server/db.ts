@@ -52,6 +52,13 @@ interface DBStructure {
     enablePaidSubscriptions: boolean;
   };
   notifications?: AppNotification[];
+  pushSubscriptions?: {
+    id: string;
+    userId: string;
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    updatedAt: string;
+  }[];
   chatRooms?: ChatRoom[];
   chatMessages?: ChatMessage[];
   reports?: {
@@ -279,6 +286,7 @@ function createInitialData(): DBStructure {
       enablePaidSubscriptions: true,
     },
     notifications: [],
+    pushSubscriptions: [],
     chatRooms: [],
     chatMessages: [],
     reports: [],

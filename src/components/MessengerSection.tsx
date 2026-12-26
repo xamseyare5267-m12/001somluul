@@ -10,7 +10,7 @@ import {
   Info, ShieldAlert, BadgeInfo, Users, Check, Plus, MessageSquare, X, 
   Heart, Radio, Trash2, Edit2, MapPin, UserSquare, Star, CheckCircle, 
   AlertCircle, Lock, CornerUpLeft, Forward, Copy, Pin, Wifi, WifiOff, RefreshCw,
-  ArrowLeft, Image as ImageIcon, Square
+  ArrowLeft, Image as ImageIcon, Square, BellRing
 } from 'lucide-react';
 
 import { ChatRoom, ChatMessage } from '../types';
@@ -22,7 +22,8 @@ import {
   playCallConnectedSound, 
   playCallEndedSound 
 } from '../lib/soundUtils';
-import { notifyIncomingCall, ensureNotificationPermission } from '../lib/browserNotify';
+import { notifyIncomingCall } from '../lib/browserNotify';
+import { disableIncomingCallPush, enableIncomingCallPush } from '../lib/callPush';
 import { useAudioRecorder } from '../lib/useAudioRecorder';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
 
@@ -153,6 +154,8 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   const [showPollBuilder, setShowPollBuilder] = useState(false);
   const [showBroadcastComposer, setShowBroadcastComposer] = useState(false);
   const [showBlockedManager, setShowBlockedManager] = useState(false);
+  const [callPushEnabled, setCallPushEnabled] = useState(false);
+  const [callPushBusy, setCallPushBusy] = useState(false);
 
   // Profiles Database
   const [profiles, setProfiles] = useState<any[]>([]);
@@ -187,7 +190,10 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   const ringtoneControllerRef = useRef<{ stop: () => void } | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const [callAudioBlocked, setCallAudioBlocked] = useState(false);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const signalPollRef = useRef<any>(null);
@@ -196,6 +202,39 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   const isCallerRef = useRef<boolean>(false);
   const activeCallRef = useRef<typeof activeCall>(null);
   activeCallRef.current = activeCall;
+
+  useEffect(() => {
+    let cancelled = false;
+    if ('serviceWorker' in navigator && 'PushManager' in window) {
+      navigator.serviceWorker.getRegistration()
+        .then((registration) => registration?.pushManager.getSubscription())
+        .then((subscription) => {
+          if (!cancelled) setCallPushEnabled(!!subscription);
+        })
+        .catch((error) => console.warn('Could not inspect call notification subscription:', error));
+    }
+    return () => { cancelled = true; };
+  }, []);
+
+  const toggleCallPush = async () => {
+    setCallPushBusy(true);
+    try {
+      if (callPushEnabled) {
+        await disableIncomingCallPush();
+        setCallPushEnabled(false);
+        triggerAlert(language === 'so' ? 'Ogeysiiska wicitaanka waa la damiyay.' : 'Call notifications disabled.');
+      } else {
+        await enableIncomingCallPush();
+        setCallPushEnabled(true);
+        triggerAlert(language === 'so' ? 'Ogeysiiska wicitaanka waa la shiday.' : 'Call notifications enabled.');
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Call notification setup failed.';
+      triggerAlert(message, 'error');
+    } finally {
+      setCallPushBusy(false);
+    }
+  };
 
   const resolvePeerUserId = (room: ChatRoom | undefined) => {
     if (!room) return '';
@@ -237,6 +276,45 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
     }
   };
 
+  const attachRemoteStream = (stream: MediaStream) => {
+    remoteStreamRef.current = stream;
+    const audioStream = new MediaStream(stream.getAudioTracks());
+    if (remoteAudioRef.current && audioStream.getAudioTracks().length) {
+      remoteAudioRef.current.srcObject = audioStream;
+      remoteAudioRef.current.volume = 1;
+      remoteAudioRef.current.play()
+        .then(() => setCallAudioBlocked(false))
+        .catch((error) => {
+          console.warn('Remote call audio playback was blocked:', error);
+          setCallAudioBlocked(true);
+        });
+    }
+    if (remoteVideoRef.current && stream.getVideoTracks().length) {
+      remoteVideoRef.current.srcObject = stream;
+      remoteVideoRef.current.muted = true;
+      remoteVideoRef.current.play().catch((error) => console.warn('Remote video playback failed:', error));
+    }
+  };
+
+  const addRemoteIceCandidate = async (pc: RTCPeerConnection, candidate: RTCIceCandidateInit) => {
+    if (!pc.remoteDescription) {
+      pendingIceCandidatesRef.current.push(candidate);
+      return;
+    }
+    await pc.addIceCandidate(new RTCIceCandidate(candidate));
+  };
+
+  const flushRemoteIceCandidates = async (pc: RTCPeerConnection) => {
+    const queued = pendingIceCandidatesRef.current.splice(0);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (error) {
+        console.warn('Could not apply queued remote ICE candidate:', error);
+      }
+    }
+  };
+
   const cleanupMediaOnly = () => {
     if (signalPollRef.current) {
       clearInterval(signalPollRef.current);
@@ -254,6 +332,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       try { peerConnectionRef.current.close(); } catch (_) {}
       peerConnectionRef.current = null;
     }
+    pendingIceCandidatesRef.current = [];
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((tr) => tr.stop());
       localStreamRef.current = null;
@@ -261,6 +340,8 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
     remoteStreamRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    setCallAudioBlocked(false);
   };
 
   const startSignalPolling = (roomId: string) => {
@@ -322,10 +403,13 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
               ringtoneControllerRef.current = playRingtoneSound();
             } catch (_) {}
             try {
-              ensureNotificationPermission().then(() => {
-                notifyIncomingCall(fromName, callType as 'voice' | 'video', roomId);
-              });
-            } catch (_) {}
+              if (Notification.permission === 'granted') {
+                notifyIncomingCall(fromName, callType, roomId)
+                  .catch((error) => console.warn('Incoming-call notification failed:', error));
+              }
+            } catch (error) {
+              console.warn('Could not show incoming-call notification:', error);
+            }
             continue;
           }
 
@@ -335,6 +419,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             const pc = peerConnectionRef.current;
             if (pc.signalingState !== 'stable') {
               await pc.setRemoteDescription(new RTCSessionDescription(s.sdp));
+              await flushRemoteIceCandidates(pc);
               setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : null));
               setCallCaption(language === 'so' ? 'Wicitaanka waa la xidhay' : 'Call connected');
               if (ringtoneControllerRef.current) {
@@ -347,8 +432,10 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             // already handling via accept
           } else if (s.type === 'ice' && s.candidate) {
             try {
-              await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(s.candidate));
-            } catch (_) {}
+              await addRemoteIceCandidate(peerConnectionRef.current, s.candidate);
+            } catch (error) {
+              console.warn('Could not apply remote ICE candidate:', error);
+            }
           }
         }
       } catch (_) {}
@@ -356,29 +443,13 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   };
 
   const createPeerConnection = (roomId: string, peerUserId: string) => {
+    pendingIceCandidatesRef.current = [];
     const pc = new RTCPeerConnection({ iceServers: getIceServers() });
     peerConnectionRef.current = pc;
 
     pc.ontrack = (ev) => {
       const stream = ev.streams?.[0] || new MediaStream([ev.track]);
-      remoteStreamRef.current = stream;
-      // Ensure remote audio is always audible (voice + video calls)
-      const attachRemote = () => {
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = stream;
-          remoteVideoRef.current.muted = false;
-          remoteVideoRef.current.volume = 1;
-          const p = remoteVideoRef.current.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-          return true;
-        }
-        return false;
-      };
-      if (!attachRemote()) {
-        // Element not mounted yet (voice UI) — retry shortly
-        setTimeout(attachRemote, 150);
-        setTimeout(attachRemote, 500);
-      }
+      attachRemoteStream(stream);
       setActiveCall((prev) => (prev ? { ...prev, status: 'connected' } : null));
       setCallCaption(language === 'so' ? 'Wicitaanka waa la xidhay' : 'Call connected');
       if (ringtoneControllerRef.current) {
@@ -562,6 +633,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       const pc = createPeerConnection(roomId, fromUserId);
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      await flushRemoteIceCandidates(pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
 
@@ -665,10 +737,13 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             } catch (_) {}
             // OS notification (background tab / lock screen style)
             try {
-              ensureNotificationPermission().then(() => {
-                notifyIncomingCall(fromName, callType as 'voice' | 'video', s.roomId);
-              });
-            } catch (_) {}
+              if (Notification.permission === 'granted') {
+                notifyIncomingCall(fromName, callType, s.roomId)
+                  .catch((error) => console.warn('Incoming-call notification failed:', error));
+              }
+            } catch (error) {
+              console.warn('Could not show incoming-call notification:', error);
+            }
             // Focus the chat room so accept flow has context
             if (s.roomId) setActiveRoomId(s.roomId);
             break;
@@ -683,12 +758,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   useEffect(() => {
     if (activeCall) {
       attachLocalStreamToVideo();
-      if (remoteStreamRef.current && remoteVideoRef.current) {
-        remoteVideoRef.current.srcObject = remoteStreamRef.current;
-        remoteVideoRef.current.muted = false;
-        remoteVideoRef.current.volume = 1;
-        remoteVideoRef.current.play().catch(() => {});
-      }
+      if (remoteStreamRef.current) attachRemoteStream(remoteStreamRef.current);
     }
   }, [activeCall?.status, activeCall?.type]);
 
@@ -1608,6 +1678,18 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
               </button>
             </div>
             <div className="flex items-center gap-2.5 text-gray-500 dark:text-gray-400">
+              <button
+                type="button"
+                onClick={toggleCallPush}
+                disabled={callPushBusy}
+                className={`p-1.5 rounded-lg hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all disabled:opacity-50 ${callPushEnabled ? 'text-emerald-600 dark:text-emerald-400' : ''}`}
+                title={callPushEnabled
+                  ? (language === 'so' ? 'Dami ogeysiiska wicitaanka' : 'Disable call notifications')
+                  : (language === 'so' ? 'Daar ogeysiiska wicitaanka' : 'Enable call notifications')}
+                aria-label={callPushEnabled ? 'Disable call notifications' : 'Enable call notifications'}
+              >
+                <BellRing size={17} />
+              </button>
               <button 
                 onClick={() => setSelectedSubTab('contacts')} 
                 className={`p-1.5 rounded-lg hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all ${selectedSubTab === 'contacts' ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/20 dark:text-blue-450' : ''}`}
@@ -2676,6 +2758,12 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       {/* ACTIVE PEER CALL — full-screen WhatsApp-style */}
       {activeCall && (
         <div className="fixed inset-0 bg-black text-white flex flex-col z-[70]" style={{ height: '100dvh' }}>
+          <audio
+            ref={remoteAudioRef}
+            autoPlay
+            className="absolute w-px h-px opacity-0 pointer-events-none"
+            aria-label="Remote call audio"
+          />
           {/* Top bar */}
           <div className="absolute top-0 left-0 right-0 z-20 flex justify-between items-center px-4 pt-safe py-3 bg-gradient-to-b from-black/70 to-transparent">
             <div className="text-xs font-bold text-white/90">
@@ -2694,16 +2782,6 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
           {/* Media stage — full viewport */}
           <div className="relative flex-1 w-full h-full min-h-0 bg-black">
-            {/* Always mount remote media so voice audio plays */}
-            {activeCall.type !== 'video' && (
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                className="hidden"
-                style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
-              />
-            )}
             {activeCall.type === 'video' ? (
               <>
                 {/* Remote — full screen */}
@@ -2776,6 +2854,22 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
           {/* Bottom controls — WhatsApp style */}
           <div className="absolute bottom-0 left-0 right-0 z-20 pb-6 pt-10 px-4 bg-gradient-to-t from-black/80 via-black/40 to-transparent space-y-3">
+            {callAudioBlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  const audio = remoteAudioRef.current;
+                  if (audio) {
+                    audio.play()
+                      .then(() => setCallAudioBlocked(false))
+                      .catch((error) => console.warn('Remote call audio is still blocked:', error));
+                  }
+                }}
+                className="block mx-auto px-4 py-2 rounded-full bg-amber-500 text-black text-xs font-bold"
+              >
+                {language === 'so' ? 'Taabo si aad codka u furto' : 'Tap to enable call audio'}
+              </button>
+            )}
             <div className="flex justify-center items-center gap-2 max-w-sm mx-auto flex-wrap">
               <button
                 type="button"

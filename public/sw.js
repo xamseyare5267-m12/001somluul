@@ -107,6 +107,7 @@ self.addEventListener('push', (event) => {
       requireInteraction: payload.requireInteraction || false,
       data: payload.data || {},
       vibrate: [300, 100, 300, 100, 300],
+      vibrate: [300, 100, 300, 100, 300],
     })
   );
 });

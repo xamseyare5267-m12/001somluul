@@ -15,6 +15,7 @@ import {
 } from '../lib/scaleClient';
 import { connectRealtime } from '../lib/realtimeClient';
 import { useLanguage } from './LanguageContext';
+import { notifyIncomingCall } from '../lib/browserNotify';
 
 // Sound Utilities & Audio Recorder
 import { 
@@ -93,9 +94,12 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
   const activeRingRef = useRef<{ stop: () => void } | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
+  const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const localStreamRef = useRef<MediaStream | null>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
+  const [callAudioBlocked, setCallAudioBlocked] = useState(false);
   const signalPollRef = useRef<any>(null);
   const callTimeoutRef = useRef<any>(null);
   const callSessionStartedAtRef = useRef<number>(0);
@@ -113,10 +117,52 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
     if (callTimeoutRef.current) { clearTimeout(callTimeoutRef.current); callTimeoutRef.current = null; }
     if (activeRingRef.current) { try { activeRingRef.current.stop(); } catch (_) {} activeRingRef.current = null; }
     if (peerConnectionRef.current) { try { peerConnectionRef.current.close(); } catch (_) {} peerConnectionRef.current = null; }
+    pendingIceCandidatesRef.current = [];
     if (localStreamRef.current) { localStreamRef.current.getTracks().forEach(t => t.stop()); localStreamRef.current = null; }
     remoteStreamRef.current = null;
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
     if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    setCallAudioBlocked(false);
+  };
+
+  const attachRemoteStream = (stream: MediaStream) => {
+    remoteStreamRef.current = stream;
+    const audioStream = new MediaStream(stream.getAudioTracks());
+    if (remoteAudioRef.current && audioStream.getAudioTracks().length) {
+      remoteAudioRef.current.srcObject = audioStream;
+      remoteAudioRef.current.volume = 1;
+      remoteAudioRef.current.play()
+        .then(() => setCallAudioBlocked(false))
+        .catch((error) => {
+          console.warn('Remote call audio playback was blocked:', error);
+          setCallAudioBlocked(true);
+        });
+    }
+    if (remoteVideoRef.current && stream.getVideoTracks().length) {
+      remoteVideoRef.current.srcObject = stream;
+      remoteVideoRef.current.muted = true;
+      remoteVideoRef.current.play().catch((error) => console.warn('Remote video playback failed:', error));
+    }
+  };
+
+  const addRemoteIceCandidate = async (pc: RTCPeerConnection, candidate: RTCIceCandidateInit) => {
+    if (!pc.remoteDescription) {
+      pendingIceCandidatesRef.current.push(candidate);
+      return;
+    }
+    await pc.addIceCandidate(new RTCIceCandidate(candidate));
+  };
+
+  const flushRemoteIceCandidates = async (pc: RTCPeerConnection) => {
+    const queued = pendingIceCandidatesRef.current.splice(0);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (error) {
+        console.warn('Could not apply queued remote ICE candidate:', error);
+      }
+    }
   };
 
   const startSignalPolling = (roomId: string) => {
@@ -140,12 +186,17 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
             const pc = peerConnectionRef.current;
             if (pc.signalingState !== 'stable') {
               await pc.setRemoteDescription(new RTCSessionDescription(s.sdp));
+              await flushRemoteIceCandidates(pc);
               setActiveCall(prev => prev ? { ...prev, status: 'connected' } : null);
               if (activeRingRef.current) { try { activeRingRef.current.stop(); } catch (_) {} activeRingRef.current = null; }
               try { playCallConnectedSound(); } catch (_) {}
             }
           } else if (s.type === 'ice' && s.candidate) {
-            try { await peerConnectionRef.current.addIceCandidate(new RTCIceCandidate(s.candidate)); } catch (_) {}
+            try {
+              await addRemoteIceCandidate(peerConnectionRef.current, s.candidate);
+            } catch (error) {
+              console.warn('Could not apply remote ICE candidate:', error);
+            }
           }
         }
       } catch (_) {}
@@ -167,13 +218,19 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
             continue;
           }
           if (s.type === 'offer' && s.sdp && !incomingCall) {
+            const callType = s.callType === 'video' ? 'video' : 'voice';
+            const fromName = s.fromName || 'Caller';
             setIncomingCall({
               roomId: s.roomId,
               fromUserId: s.fromUserId,
-              fromName: s.fromName || 'Caller',
-              type: s.callType === 'video' ? 'video' : 'voice',
+              fromName,
+              type: callType,
               offer: s.sdp,
             });
+            if ('Notification' in window && Notification.permission === 'granted') {
+              notifyIncomingCall(fromName, callType, s.roomId)
+                .catch((error) => console.warn('Incoming-call notification failed:', error));
+            }
             try {
               if (!activeRingRef.current) activeRingRef.current = playRingtoneSound();
             } catch (_) {}
@@ -210,10 +267,8 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
       localVideoRef.current.muted = true;
       localVideoRef.current.play().catch(() => {});
     }
-    if (remoteStreamRef.current && remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = remoteStreamRef.current;
-      remoteVideoRef.current.muted = false;
-      remoteVideoRef.current.play().catch(() => {});
+    if (remoteStreamRef.current) {
+      attachRemoteStream(remoteStreamRef.current);
     }
   }, [activeCall?.status, activeCall?.type]);
 
@@ -258,19 +313,14 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
         }
       }, 100);
 
+      pendingIceCandidatesRef.current = [];
       const pc = new RTCPeerConnection({ iceServers: getIceServers() });
       peerConnectionRef.current = pc;
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
       pc.ontrack = (ev) => {
         const remote = ev.streams?.[0] || new MediaStream([ev.track]);
-        remoteStreamRef.current = remote;
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = remote;
-          remoteVideoRef.current.muted = false;
-          remoteVideoRef.current.volume = 1;
-          remoteVideoRef.current.play().catch(() => {});
-        }
+        attachRemoteStream(remote);
         setActiveCall(prev => prev ? { ...prev, status: 'connected' } : null);
         if (activeRingRef.current) { try { activeRingRef.current.stop(); } catch (_) {} activeRingRef.current = null; }
         try { playCallConnectedSound(); } catch (_) {}
@@ -363,17 +413,13 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
         video: type === 'video' ? { facingMode: 'user' } : false,
       });
       localStreamRef.current = stream;
+      pendingIceCandidatesRef.current = [];
       const pc = new RTCPeerConnection({ iceServers: getIceServers() });
       peerConnectionRef.current = pc;
       stream.getTracks().forEach(t => pc.addTrack(t, stream));
       pc.ontrack = (ev) => {
         const remote = ev.streams?.[0] || new MediaStream([ev.track]);
-        remoteStreamRef.current = remote;
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = remote;
-          remoteVideoRef.current.muted = false;
-          remoteVideoRef.current.play().catch(() => {});
-        }
+        attachRemoteStream(remote);
         setActiveCall(prev => prev ? { ...prev, status: 'connected' } : null);
         if (activeRingRef.current) { try { activeRingRef.current.stop(); } catch (_) {} activeRingRef.current = null; }
         try { playCallConnectedSound(); } catch (_) {}
@@ -389,6 +435,7 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
         }
       };
       await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      await flushRemoteIceCandidates(pc);
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       await sendWebrtcSignal({
@@ -1004,6 +1051,12 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
       {/* REAL WebRTC CALL — full screen */}
       {activeCall && (
         <div className="fixed inset-0 bg-black text-white flex flex-col z-[80]" style={{ height: '100dvh' }}>
+          <audio
+            ref={remoteAudioRef}
+            autoPlay
+            className="absolute w-px h-px opacity-0 pointer-events-none"
+            aria-label="Remote call audio"
+          />
           <div className="absolute top-0 left-0 right-0 z-20 flex justify-between items-center px-4 py-3 bg-gradient-to-b from-black/70 to-transparent">
             <button
               type="button"
@@ -1019,9 +1072,6 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
           </div>
 
           <div className="relative flex-1 w-full min-h-0">
-            {activeCall.type !== 'video' && (
-              <video ref={remoteVideoRef} autoPlay playsInline className="hidden" style={{ position: 'absolute', width: 1, height: 1, opacity: 0 }} />
-            )}
             {activeCall.type === 'video' ? (
               <>
                 <video ref={remoteVideoRef} autoPlay playsInline className="absolute inset-0 w-full h-full object-cover bg-black" />
@@ -1050,6 +1100,22 @@ export const FloatingChat: React.FC<FloatingChatProps> = ({
           </div>
 
           <div className="absolute bottom-0 left-0 right-0 z-20 pb-6 pt-10 flex justify-center items-center gap-5 bg-gradient-to-t from-black/80 to-transparent">
+            {callAudioBlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  const audio = remoteAudioRef.current;
+                  if (audio) {
+                    audio.play()
+                      .then(() => setCallAudioBlocked(false))
+                      .catch((error) => console.warn('Remote call audio is still blocked:', error));
+                  }
+                }}
+                className="absolute bottom-24 left-1/2 -translate-x-1/2 px-4 py-2 rounded-full bg-amber-500 text-black text-xs font-bold whitespace-nowrap"
+              >
+                Codka fur / Enable audio
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setActiveCall(prev => prev ? { ...prev, isMuted: !prev.isMuted } : null)}
