@@ -29,6 +29,17 @@ import { ProfileSection } from './components/ProfileSection';
 
 import { AuthSession, FileMetadata, Profile } from './types';
 
+function getToastMessage(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value instanceof Error) return value.message;
+  if (value && typeof value === 'object') {
+    const details = value as { message?: unknown; code?: unknown };
+    if (typeof details.message === 'string') return details.message;
+    if (typeof details.code === 'string') return `Qalad: ${details.code}`;
+  }
+  return 'Khalad ayaa dhacay. Mar kale isku day.';
+}
+
 const LandingPageWrapper: React.FC<{ onOpenAuth: () => void }> = ({ onOpenAuth }) => {
   const { appLogo } = useLanguage();
   return <LandingPage onOpenAuth={onOpenAuth} appLogo={appLogo} />;
@@ -111,9 +122,9 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [toastTimeout, setToastTimeout] = useState<NodeJS.Timeout | null>(null);
 
-  const showToast = (message: string, type: 'success' | 'error') => {
+  const showToast = (message: unknown, type: 'success' | 'error') => {
     if (toastTimeout) clearTimeout(toastTimeout);
-    setToast({ message, type });
+    setToast({ message: getToastMessage(message), type });
     const timeout = setTimeout(() => setToast(null), 4000);
     setToastTimeout(timeout);
   };
