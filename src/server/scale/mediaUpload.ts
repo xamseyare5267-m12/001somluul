@@ -53,6 +53,7 @@ export async function signDirectUpload(input: {
   objectKey: string;
   mediaId: string;
   expiresIn: number;
+  requiresCompletion: boolean;
 } | null> {
   if (!supabaseConfig()) return null;
   if (!isAllowedMedia(input.filename, input.contentType)) throw new Error('Unsupported media type');
@@ -94,6 +95,7 @@ export async function signDirectUpload(input: {
     objectKey,
     mediaId,
     expiresIn: 300,
+    requiresCompletion: process.env.REQUIRE_MEDIA_MODERATION === '1',
   };
 }
 

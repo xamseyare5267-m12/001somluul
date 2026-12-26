@@ -175,24 +175,56 @@ export async function commentOnPost(postId: string, content: string, parentId?: 
   return res.data;
 }
 
-/** Direct-to-storage upload when scale storage is available; else legacy multipart. */
+/** Upload large files directly to Supabase to avoid serverless request-body limits. */
 export async function uploadMediaFile(file: File): Promise<string | null> {
   const status = await getScaleStatus();
-  if (status?.scaleMode && status.supabaseConfigured) {
+  const maxApiUploadBytes = 4 * 1024 * 1024;
+  if (status?.supabaseConfigured) {
+    let bytesUploadedDirectly = false;
     try {
       const sign = await axios.post('/api/media/sign', {
         filename: file.name,
-        contentType: file.type || 'application/octet-stream', sizeBytes:file.size,
+        contentType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
       });
       const { uploadUrl, publicUrl } = sign.data || {};
-      if (uploadUrl && publicUrl) {
-        const put = await fetch(uploadUrl,{method:'PUT',headers:{'Content-Type':file.type||'application/octet-stream'},body:file});
-        if (put.ok || put.status===200 || put.status===201) { await axios.post('/api/media/complete',{mediaId:sign.data?.mediaId,objectKey:sign.data?.objectKey,contentType:file.type||'application/octet-stream'}); return publicUrl as string; }
-        // Some Supabase signed upload flows need POST with token — try fallback
+      if (!uploadUrl || !publicUrl) throw new Error('Storage did not return a signed upload URL.');
+
+      const put = await fetch(uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      if (!put.ok) throw new Error(`Cloud storage rejected the upload (HTTP ${put.status}).`);
+      bytesUploadedDirectly = true;
+
+      if (sign.data?.requiresCompletion) {
+        await axios.post('/api/media/complete', {
+          mediaId: sign.data.mediaId,
+          objectKey: sign.data.objectKey,
+          contentType: file.type || 'application/octet-stream',
+        });
       }
+      return publicUrl as string;
     } catch (err) {
-      console.warn('[scaleClient] direct upload failed, falling back to API upload', err);
+      console.warn('[scaleClient] direct storage upload failed', err);
+      const responseError = (err as any)?.response?.data?.error;
+      const errorMessage =
+        typeof responseError === 'string'
+          ? responseError
+          : typeof responseError?.message === 'string'
+            ? responseError.message
+            : err instanceof Error
+              ? err.message
+              : 'Cloud storage upload failed.';
+      if (bytesUploadedDirectly || file.size > maxApiUploadBytes) {
+        throw new Error(`Direct cloud upload failed: ${errorMessage}`);
+      }
     }
+  }
+
+  if (file.size > maxApiUploadBytes) {
+    throw new Error('Video ka weyn 4 MB wuxuu u baahan yahay Supabase direct storage upload. Hubi SUPABASE_URL iyo bucket-ka.');
   }
 
   const formData = new FormData();
