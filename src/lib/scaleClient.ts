@@ -192,7 +192,10 @@ export async function uploadMediaFile(file: File): Promise<string | null> {
 
       const put = await fetch(uploadUrl, {
         method: 'PUT',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'x-upsert': 'false',
+        },
         body: file,
       });
       if (!put.ok) throw new Error(`Cloud storage rejected the upload (HTTP ${put.status}).`);

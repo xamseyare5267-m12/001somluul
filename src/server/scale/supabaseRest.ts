@@ -113,13 +113,33 @@ export async function createSignedUploadUrl(
       { headers: headers(cfg.key), timeout: 10000 }
     );
     const data = res.data;
-    const token = data?.token || data?.signedURL || data?.signedUrl;
-    if (!token && !data?.signedUrl && !data?.url) return null;
-    const signedUrl =
-      data?.signedUrl ||
-      data?.url ||
-      `${cfg.url}/storage/v1/object/upload/sign/${bucket}/${objectKey}?token=${token}`;
-    return { signedUrl, token: String(token || ''), path: objectKey };
+    const returnedUrl = data?.signedUrl || data?.url ||
+      (typeof data?.signedURL === 'string' && /^(https?:\/\/|\/)/i.test(data.signedURL)
+        ? data.signedURL
+        : null);
+    let signedUrl = '';
+    if (typeof returnedUrl === 'string') {
+      if (/^https?:\/\//i.test(returnedUrl)) {
+        signedUrl = returnedUrl;
+      } else if (returnedUrl.startsWith('/storage/v1/')) {
+        signedUrl = `${cfg.url}${returnedUrl}`;
+      } else {
+        signedUrl = `${cfg.url}/storage/v1${returnedUrl.startsWith('/') ? '' : '/'}${returnedUrl}`;
+      }
+    }
+
+    let token = typeof data?.token === 'string' ? data.token : '';
+    if (signedUrl) {
+      token = new URL(signedUrl).searchParams.get('token') || token;
+    } else {
+      token = token || (typeof data?.signedURL === 'string' ? data.signedURL : '');
+      if (token) {
+        const path = objectKey.split('/').map(encodeURIComponent).join('/');
+        signedUrl = `${cfg.url}/storage/v1/object/upload/sign/${encodeURIComponent(bucket)}/${path}?token=${encodeURIComponent(token)}`;
+      }
+    }
+    if (!signedUrl || !token) return null;
+    return { signedUrl, token, path: objectKey };
   } catch (err: any) {
     console.error('[Scale Storage] signed upload URL failed:', err?.message || err);
     return null;
