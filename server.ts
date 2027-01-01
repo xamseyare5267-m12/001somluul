@@ -3560,6 +3560,39 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
     res.status(201).json(newStory);
   });
 
+  app.delete('/api/stories/:id', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const db = readDB();
+    db.stories = Array.isArray(db.stories) ? db.stories : [];
+    const storyIndex = db.stories.findIndex((story: any) => story?.id === req.params.id);
+    if (storyIndex === -1) {
+      res.status(404).json({ error: 'Story not found.' });
+      return;
+    }
+
+    const story = db.stories[storyIndex] as any;
+    if ((story.authorId || story.userId) !== req.user!.id) {
+      res.status(403).json({ error: 'Ma laha ruqsad aad ku tirtirto status-kan.' });
+      return;
+    }
+
+    db.stories.splice(storyIndex, 1);
+    try {
+      await writeDBAsync(db);
+    } catch (error: any) {
+      const currentDb = readDB();
+      currentDb.stories = Array.isArray(currentDb.stories) ? currentDb.stories : [];
+      if (!currentDb.stories.some((item: any) => item?.id === story.id)) {
+        currentDb.stories.splice(Math.min(storyIndex, currentDb.stories.length), 0, story);
+      }
+      writeDB(currentDb);
+      console.error('[Stories] Cloud deletion could not be persisted:', error?.message || error);
+      res.status(503).json({ error: 'Status-ka cloud-ka lagama tirtiri karin. Fadlan mar kale isku day.' });
+      return;
+    }
+
+    res.json({ success: true, message: 'Status-ka waa la tirtiray.' });
+  });
+
   // Record a story view (who watched)
   app.post('/api/stories/:id/view', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();

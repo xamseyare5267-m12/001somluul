@@ -112,6 +112,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   const [stories, setStories] = useState<Story[]>([]);
   const [activeStoryGroup, setActiveStoryGroup] = useState<MessengerStoryGroup | null>(null);
   const [activeStoryIndex, setActiveStoryIndex] = useState(0);
+  const [deletingStoryId, setDeletingStoryId] = useState<string | null>(null);
 
   const [activeRoomId, setActiveRoomId] = useState<string>('');
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -1717,6 +1718,33 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   );
   const otherStoryGroups = groupedStories.filter(group => group !== ownStoryGroup);
 
+  const deleteActiveStory = async () => {
+    if (!activeStory || !authToken || (activeStory.authorId !== user?.id && activeStory.userId !== user?.id)) return;
+    if (!window.confirm(language === 'so' ? 'Ma hubtaa inaad status-kan tirtirayso?' : 'Are you sure you want to delete this status?')) return;
+
+    setDeletingStoryId(activeStory.id);
+    try {
+      await axios.delete(`/api/stories/${encodeURIComponent(activeStory.id)}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      setStories(previous => previous.filter(story => story.id !== activeStory.id));
+      window.dispatchEvent(new Event('somluul:stories-changed'));
+
+      const remainingItems = activeStoryGroup?.items.filter(story => story.id !== activeStory.id) || [];
+      if (remainingItems.length === 0) {
+        setActiveStoryGroup(null);
+      } else if (activeStoryGroup) {
+        setActiveStoryGroup({ ...activeStoryGroup, items: remainingItems });
+        setActiveStoryIndex(index => Math.min(index, remainingItems.length - 1));
+      }
+      triggerAlert(language === 'so' ? 'Status-ka waa la tirtiray.' : 'Status deleted.', 'success');
+    } catch (error: any) {
+      triggerAlert(error?.response?.data?.error || (language === 'so' ? 'Status-ka lama tirtiri karin.' : 'Could not delete status.'), 'error');
+    } finally {
+      setDeletingStoryId(null);
+    }
+  };
+
   const isCurrentRoomBlocked = blockedUserIds.includes(activeRoomId);
 
   // Match against profile
@@ -2615,7 +2643,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       {activeStoryGroup && activeStory && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black">
           <div className="relative flex h-[100dvh] w-full max-w-lg flex-col overflow-hidden bg-black md:h-[min(90dvh,900px)] md:rounded-2xl">
-            <div className="absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/80 to-transparent px-3 pb-8 pt-3">
+            <div className="absolute inset-x-0 top-0 z-30 bg-gradient-to-b from-black/80 to-transparent px-3 pb-8 pt-3">
               <div className="mb-3 flex gap-1">
                 {activeStoryGroup.items.map((item, index) => (
                   <span key={item.id} className="h-0.5 flex-1 overflow-hidden rounded-full bg-white/35">
@@ -2636,9 +2664,23 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                     </p>
                   </div>
                 </div>
-                <button type="button" onClick={() => setActiveStoryGroup(null)} className="rounded-full p-2 text-white hover:bg-white/15" aria-label={language === 'so' ? 'Xidh status-ka' : 'Close status'}>
-                  <X size={20} />
-                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                  {(activeStory.authorId === user?.id || activeStory.userId === user?.id) && (
+                    <button
+                      type="button"
+                      onClick={() => void deleteActiveStory()}
+                      disabled={deletingStoryId === activeStory.id}
+                      className="rounded-full p-2 text-white hover:bg-red-600/80 disabled:opacity-50"
+                      aria-label={language === 'so' ? 'Tirtir status-ka' : 'Delete status'}
+                      title={language === 'so' ? 'Tirtir status-ka' : 'Delete status'}
+                    >
+                      <Trash2 size={18} />
+                    </button>
+                  )}
+                  <button type="button" onClick={() => setActiveStoryGroup(null)} className="rounded-full p-2 text-white hover:bg-white/15" aria-label={language === 'so' ? 'Xidh status-ka' : 'Close status'}>
+                    <X size={20} />
+                  </button>
+                </div>
               </div>
             </div>
             {activeStory.mediaType === 'video' ? (

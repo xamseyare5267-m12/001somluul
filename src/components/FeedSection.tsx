@@ -17,7 +17,7 @@ import {
   ArrowLeft, ChevronLeft, ChevronRight, Heart, ThumbsUp, MessageCircle, Share2, Send, MoreHorizontal, Plus, Video, Image, Music,
   Globe, Bookmark, Sparkles, Check, X, HardDrive, Download, FileText, Megaphone,
   MessageSquare, Minimize2, Maximize2, ShieldCheck, Users, Smile, HeartHandshake, Eye,
-  RefreshCw, Play
+  RefreshCw, Play, Trash2
 } from 'lucide-react';
 import { Post, Story } from '../types';
 import { formatTimeAgo } from '../utils';
@@ -147,6 +147,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const [newStoryMediaType, setNewStoryMediaType] = useState<'image' | 'video'>('image');
   const [customStoryUrl, setCustomStoryUrl] = useState('');
   const [isCreatingStory, setIsCreatingStory] = useState(false);
+  const [deletingStoryId, setDeletingStoryId] = useState<string | null>(null);
 
   // New Post States
   const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type?: string; title?: string; videoIndex?: number } | null>(null);
@@ -791,6 +792,37 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
       if (onShowToast) onShowToast('Ku darista sheekada waa ay guuldareysatay.', 'error');
     } finally {
       setIsCreatingStory(false);
+    }
+  };
+
+  const handleDeleteStory = async (story: Story) => {
+    if (!authToken || !user?.id || (story.authorId !== user.id && story.userId !== user.id)) return;
+    if (!window.confirm(language === 'so' ? 'Ma hubtaa inaad status-kan tirtirayso?' : 'Are you sure you want to delete this status?')) return;
+
+    setDeletingStoryId(story.id);
+    try {
+      await axios.delete(`/api/stories/${encodeURIComponent(story.id)}`, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      setStories(previous => previous.filter(item => item.id !== story.id));
+      window.dispatchEvent(new Event('somluul:stories-changed'));
+      setShowStoryViewers(false);
+
+      if (activeStoryGroup) {
+        const remainingItems = activeStoryGroup.items.filter(item => item.id !== story.id);
+        if (remainingItems.length === 0) {
+          setActiveStoryGroup(null);
+        } else {
+          setActiveStoryGroup({ ...activeStoryGroup, items: remainingItems });
+          setActiveStoryIndex(index => Math.min(index, remainingItems.length - 1));
+        }
+      }
+
+      onShowToast?.(language === 'so' ? 'Status-ka waa la tirtiray.' : 'Status deleted.', 'success');
+    } catch (err: any) {
+      onShowToast?.(err?.response?.data?.error || (language === 'so' ? 'Status-ka lama tirtiri karin.' : 'Could not delete status.'), 'error');
+    } finally {
+      setDeletingStoryId(null);
     }
   };
 
@@ -2488,7 +2520,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
             </div>
 
             {/* Top Info Header */}
-            <div className="absolute top-6 inset-x-0 bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4 flex justify-between items-center z-20">
+            <div className="absolute top-6 inset-x-0 bg-gradient-to-b from-black/80 via-black/40 to-transparent p-4 flex justify-between items-center z-40">
               <div className="flex items-center gap-2">
                 {renderAuthorAvatar(activeStoryGroup.authorAvatar, activeStoryGroup.authorName, "w-8 h-8")}
                 <div className="text-left">
@@ -2499,6 +2531,23 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-2">
+                {(activeStoryGroup.items[activeStoryIndex]?.authorId === user?.id ||
+                  activeStoryGroup.items[activeStoryIndex]?.userId === user?.id) && (
+                  <button
+                    type="button"
+                    aria-label={language === 'so' ? 'Tirtir status-ka' : 'Delete status'}
+                    title={language === 'so' ? 'Tirtir status-ka' : 'Delete status'}
+                    disabled={deletingStoryId === activeStoryGroup.items[activeStoryIndex]?.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const story = activeStoryGroup.items[activeStoryIndex];
+                      if (story) void handleDeleteStory(story);
+                    }}
+                    className="text-white bg-red-600/80 hover:bg-red-600 disabled:opacity-50 p-1.5 rounded-full transition-all"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
                 {(activeStoryGroup.authorName || '').trim().toLowerCase() === (user ? `${user.first_name} ${user.last_name}`.trim().toLowerCase() : '') && (
                   <button
                     type="button"
