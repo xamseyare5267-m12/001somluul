@@ -787,6 +787,16 @@ async function startServer() {
     if (/^[a-f0-9]{64}$/i.test(value)) return crypto.timingSafeEqual(Buffer.from(value),Buffer.from(candidate));
     return value === supplied;
   };
+  const refreshAuthState = async (res: Response, operation: string): Promise<boolean> => {
+    try {
+      await syncDbFromSupabase();
+      return true;
+    } catch (error) {
+      console.error(`[Auth] Could not refresh account state before ${operation}:`, error);
+      res.status(503).json({ error: 'Xogta akoonnada si ku meel gaar ah looma heli karo. Fadlan mar kale isku day.' });
+      return false;
+    }
+  };
 
 
   // --- MIDDLEWARES ---
@@ -1241,7 +1251,7 @@ async function startServer() {
       return;
     }
 
-    try { await ensureDbHydrated(); } catch (_) {}
+    if (!(await refreshAuthState(res, 'signup'))) return;
 
     const { email, password, first_name, last_name, username, bio, dob, phone, gender } = req.body;
     if (!email || !password || !first_name || !last_name) {
@@ -1381,7 +1391,7 @@ async function startServer() {
       return;
     }
 
-    try { await ensureDbHydrated(); } catch (_) {}
+    if (!(await refreshAuthState(res, 'login'))) return;
 
     const result = authenticateUser(email, password);
     if (!result.success || !result.user) {
@@ -1448,12 +1458,14 @@ async function startServer() {
   });
 
   // Verify Email Verification Code
-  app.post('/api/auth/email/verify-code', (req, res) => {
+  app.post('/api/auth/email/verify-code', async (req, res) => {
     const { email, code, deviceId } = req.body;
     if (!email || !code) {
       res.status(400).json({ error: 'Email iyo code-ka xaqiijinta ayaa loo baahan yahay.' });
       return;
     }
+
+    if (!(await refreshAuthState(res, 'email verification'))) return;
 
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
@@ -1496,6 +1508,8 @@ async function startServer() {
       return;
     }
 
+    if (!(await refreshAuthState(res, 'verification resend'))) return;
+
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
     const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
@@ -1509,7 +1523,13 @@ async function startServer() {
     user.verification_code = hashOtp(newCode);
     user.verification_code_expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
     user.updated_at = new Date().toISOString();
-    writeDB(db);
+    try {
+      await writeDBAsync(db);
+    } catch (error) {
+      console.error('[Auth] Could not persist resent email verification code:', error);
+      res.status(503).json({ error: 'Koodhka xaqiijinta lama kaydin karin. Fadlan mar kale isku day.' });
+      return;
+    }
 
     const mailSent = await sendVerificationEmail(user.email, newCode);
     if (!mailSent && !allowDevelopmentOtp()) {
@@ -1958,6 +1978,8 @@ async function startServer() {
       res.status(400).json({ error: 'Email ayaa loo baahan yahay.' });
       return;
     }
+    if (!(await refreshAuthState(res, 'password recovery'))) return;
+
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
     const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
@@ -1966,27 +1988,38 @@ async function startServer() {
       const recoveryCode = String(crypto.randomInt(100000, 1000000));
       user.verification_code = hashOtp(recoveryCode);
       user.verification_code_expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-      writeDB(db);
-      try { await sendVerificationEmail(user.email, recoveryCode); } catch (_) {}
-      const isProd = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
+      try {
+        await writeDBAsync(db);
+      } catch (error) {
+        console.error('[Auth] Could not persist password recovery code:', error);
+        res.status(503).json({ error: 'Koodhka password-ka lama kaydin karin. Fadlan mar kale isku day.' });
+        return;
+      }
+      const mailSent = await sendVerificationEmail(user.email, recoveryCode);
+      if (!mailSent && !allowDevelopmentOtp()) {
+        res.status(503).json({ error: 'Koodhka password-ka email-ka looma diri karin. Hubi dejinta email-ka oo mar kale isku day.' });
+        return;
+      }
       res.json({
         success: true,
-        message: isProd
+        message: mailSent
           ? 'Koodhka kabista password-ka waxaa loo diray email-kaaga.'
           : `Recovery code (dev): ${recoveryCode}`,
-        ...(isProd ? {} : { recoveryCode })
+        ...(!mailSent ? { recoveryCode } : {})
       });
     } else {
       res.status(404).json({ error: 'Account with this email does not exist.' });
     }
   });
 
-  app.post('/api/auth/reset-password', (req, res) => {
+  app.post('/api/auth/reset-password', async (req, res) => {
     const { email, code, password } = req.body;
     if (!email || !code || !password) {
       res.status(400).json({ error: 'Fadlan geli Email-ka, Koodhka, iyo Password-ka cusub.' });
       return;
     }
+
+    if (!(await refreshAuthState(res, 'password reset'))) return;
 
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
