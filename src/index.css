@@ -288,6 +288,10 @@ html, body, #root {
   text-rendering: optimizeLegibility;
 }
 
+#nl-badge-frame {
+  display: none !important;
+}
+
 html.dark, html.dark body {
   background-color: var(--sl-bg);
   color: var(--sl-text);
