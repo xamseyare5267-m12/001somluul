@@ -68,9 +68,11 @@ export const GroupChatCreator: React.FC<GroupChatCreatorProps> = ({
     onClose();
   };
 
-  const filteredProfiles = profiles.filter(p => {
-    const fullName = `${p.first_name} ${p.last_name}`.toLowerCase();
-    return fullName.includes(searchQuery.toLowerCase()) || p.email.toLowerCase().includes(searchQuery.toLowerCase());
+  const filteredProfiles = (Array.isArray(profiles) ? profiles : []).filter(p => {
+    if (!p || typeof p !== 'object') return false;
+    const fullName = `${p.first_name || ''} ${p.last_name || ''}`.toLowerCase();
+    const email = String(p.email || '').toLowerCase();
+    return fullName.includes(searchQuery.toLowerCase()) || email.includes(searchQuery.toLowerCase());
   });
 
   return (
@@ -199,7 +201,7 @@ export const GroupChatCreator: React.FC<GroupChatCreatorProps> = ({
                               {p.first_name} {p.last_name}
                             </h5>
                             <p className="text-[9px] font-mono text-gray-450 dark:text-gray-400">
-                              @{p.email.split('@')[0]}
+                              @{String(p.email || '').split('@')[0] || p.username || 'user'}
                             </p>
                           </div>
                         </div>

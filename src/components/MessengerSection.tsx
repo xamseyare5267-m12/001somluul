@@ -1665,9 +1665,10 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
     // Search contacts/users
     profiles.forEach(p => {
-      const name = `${p.first_name} ${p.last_name}`;
-      if (name.toLowerCase().includes(searchQuery.toLowerCase()) || p.email.includes(searchQuery)) {
-        results.push({ type: 'contact', title: name, subtitle: `Contact: @${p.email.split('@')[0]}`, roomId: p.id });
+      const name = `${p.first_name || ''} ${p.last_name || ''}`.trim();
+      const email = String(p.email || '');
+      if (name.toLowerCase().includes(searchQuery.toLowerCase()) || email.toLowerCase().includes(searchQuery.toLowerCase())) {
+        results.push({ type: 'contact', title: name || email || 'User', subtitle: `Contact: @${email.split('@')[0] || p.username || 'user'}`, roomId: p.id });
       }
     });
 
