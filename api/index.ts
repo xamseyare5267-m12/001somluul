@@ -44,6 +44,7 @@ function envSnapshot() {
   return {
     jwtConfigured: jwt.length >= 32 && !jwt.includes('change-me') && !jwt.startsWith('REPLACE'),
     supabaseConfigured: !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
+    smtpConfigured: !!(process.env.SMTP_HOST?.trim() && process.env.SMTP_USER?.trim() && process.env.SMTP_PASS?.trim()),
     ownerConfigured: !!(process.env.OWNER_USERNAME && process.env.OWNER_PASSWORD),
     bucket: process.env.SUPABASE_BUCKET || 'files-bucket',
     vercel: !!process.env.VERCEL,

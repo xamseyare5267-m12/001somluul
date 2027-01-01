@@ -83,11 +83,25 @@ interface AuthenticatedRequest extends Request {
 }
 
 // Create Nodemailer Transporter
+const cleanSmtpValue = (value: string | undefined) => {
+  const trimmed = value?.trim() || '';
+  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+};
+
+const isSmtpConfigured = () =>
+  Boolean(cleanSmtpValue(process.env.SMTP_HOST) &&
+    cleanSmtpValue(process.env.SMTP_USER) &&
+    cleanSmtpValue(process.env.SMTP_PASS));
+
 const createMailTransporter = () => {
-  const host = process.env.SMTP_HOST;
+  const host = cleanSmtpValue(process.env.SMTP_HOST);
   const port = parseInt(process.env.SMTP_PORT || '587');
-  const user = process.env.SMTP_USER;
-  const pass = process.env.SMTP_PASS;
+  const user = cleanSmtpValue(process.env.SMTP_USER);
+  const rawPass = cleanSmtpValue(process.env.SMTP_PASS);
+  const pass = /(^|\.)gmail\.com$/i.test(host) ? rawPass.replace(/\s+/g, '') : rawPass;
 
   if (host && user && pass) {
     return nodemailer.createTransport({
@@ -106,8 +120,9 @@ const createMailTransporter = () => {
 // Send Verification Email
 async function sendVerificationEmail(email: string, code: string): Promise<boolean> {
   const transporter = createMailTransporter();
-  const from = process.env.SMTP_FROM ||
-    (process.env.SMTP_USER ? `"SomLuul App" <${process.env.SMTP_USER}>` : '"SomLuul App" <no-reply@somluul.com>');
+  const smtpUser = cleanSmtpValue(process.env.SMTP_USER);
+  const from = cleanSmtpValue(process.env.SMTP_FROM) ||
+    (smtpUser ? `"SomLuul App" <${smtpUser}>` : '"SomLuul App" <no-reply@somluul.com>');
 
   const subject = `SomLuul App: Koodhka Xaqiijinta - ${code}`;
   const htmlContent = `
@@ -141,11 +156,17 @@ async function sendVerificationEmail(email: string, code: string): Promise<boole
       console.log(`[Mail] Verification email sent successfully to: ${email}`);
       return true;
     } catch (error) {
-      console.error(`[Mail] Failed to send verification email to: ${email}`, error);
+      const mailError = error as { code?: string; responseCode?: number; command?: string; message?: string };
+      console.error('[Mail] Failed to send verification email:', {
+        code: mailError?.code,
+        responseCode: mailError?.responseCode,
+        command: mailError?.command,
+        message: mailError?.message,
+      });
       return false;
     }
   } else {
-    console.warn('[Mail] SMTP is not fully configured. Verification email was not sent.');
+    console.warn('[Mail] SMTP is not fully configured. Set SMTP_HOST, SMTP_USER, and SMTP_PASS.');
     return false;
   }
 }
@@ -1205,6 +1226,7 @@ async function startServer() {
       rooms,
       persistence: hasSupabase && supabaseHealth.ok,
       supabase: hasSupabase,
+      smtpConfigured: isSmtpConfigured(),
       supabaseHealth,
       gcs: hasGcs,
       jwtConfigured: jwtOk,
@@ -1331,7 +1353,7 @@ async function startServer() {
     const devOtpAllowed = allowDevelopmentOtp();
     if (!mailSent && !devOtpAllowed) {
       res.status(503).json({
-        error: 'Akoonka waa la sameeyay, laakiin OTP-ga email-ka lama diri karin. Maamuluhu ha dejiyo SMTP.',
+        error: 'Akoonka waa la sameeyay, laakiin OTP-ga email-ka lama diri karin. Hubi SMTP_HOST, SMTP_USER iyo Google App Password-ka SMTP_PASS ee Vercel, kadib Redeploy samee.',
         email: normalizedEmail,
         requiresVerification: true,
         mailSent: false,
@@ -1430,7 +1452,7 @@ async function startServer() {
       const body: any = {
         error: mailSent
           ? 'Email-kaaga weli lama xaqiijin. Koodh cusub ayaa email-kaaga loo diray.'
-          : 'Email-kaaga weli lama xaqiijin, OTP-gana email looma diri karin. Maamuluhu ha dejiyo SMTP.',
+          : 'Email-kaaga weli lama xaqiijin, OTP-gana lama diri karin. Hubi Gmail App Password-ka iyo Vercel Function Logs.',
         notVerified: true,
         email: user.email,
         mailSent,
@@ -1534,7 +1556,7 @@ async function startServer() {
     const mailSent = await sendVerificationEmail(user.email, newCode);
     if (!mailSent && !allowDevelopmentOtp()) {
       res.status(503).json({
-        error: 'OTP-ga dib looma diri karin. Hubi dejinta SMTP, kadib mar kale isku day.',
+        error: 'OTP-ga dib looma diri karin. Hubi Gmail App Password-ka iyo Vercel Function Logs.',
         mailSent: false,
       });
       return;
@@ -1997,7 +2019,7 @@ async function startServer() {
       }
       const mailSent = await sendVerificationEmail(user.email, recoveryCode);
       if (!mailSent && !allowDevelopmentOtp()) {
-        res.status(503).json({ error: 'Koodhka password-ka email-ka looma diri karin. Hubi dejinta email-ka oo mar kale isku day.' });
+        res.status(503).json({ error: 'Koodhka password-ka email-ka looma diri karin. Hubi SMTP_HOST, SMTP_USER iyo Google App Password-ka SMTP_PASS ee Vercel, kadib Redeploy samee.' });
         return;
       }
       res.json({
