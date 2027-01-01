@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { prefetchScaleStatus } from './lib/scaleClient';
 import axios from 'axios';
-import { ShieldCheck, Info, X, RefreshCw } from 'lucide-react';
+import { ShieldCheck, Info, X } from 'lucide-react';
 
 import { ThemeProvider } from './components/ThemeContext';
 import { LanguageProvider, useLanguage } from './components/LanguageContext';
@@ -23,6 +23,8 @@ import { PagesSection } from './components/PagesSection';
 import { MonetizationSection } from './components/MonetizationSection';
 import { ReelsSection } from './components/ReelsSection';
 import { GroupsSection } from './components/GroupsSection';
+import { FriendsSection } from './components/FriendsSection';
+import { NotificationsSection } from './components/NotificationsSection';
 import { LiveSection } from './components/LiveSection';
 import { PlatformCenter } from './components/PlatformCenter';
 import { ProfileSection } from './components/ProfileSection';
@@ -40,30 +42,53 @@ function getToastMessage(value: unknown): string {
   return 'Khalad ayaa dhacay. Mar kale isku day.';
 }
 
+function getCachedSession(): AuthSession | null {
+  try {
+    const saved = localStorage.getItem('auth_session') || sessionStorage.getItem('auth_session');
+    return saved ? JSON.parse(saved) as AuthSession : null;
+  } catch {
+    return null;
+  }
+}
+
 const LandingPageWrapper: React.FC<{ onOpenAuth: () => void }> = ({ onOpenAuth }) => {
   const { appLogo } = useLanguage();
   return <LandingPage onOpenAuth={onOpenAuth} appLogo={appLogo} />;
 };
 
 export default function App() {
-  const [session, setSession] = useState<AuthSession | null>(null);
-  const [isSessionLoading, setIsSessionLoading] = useState(true);
+  const [session, setSession] = useState<AuthSession | null>(getCachedSession);
   const [activeTab, setActiveTab] = useState<ActiveTabType>(() => {
     try {
       const saved = sessionStorage.getItem('somluul_active_tab') as ActiveTabType | null;
-      const allowed: ActiveTabType[] = ['feed','messenger','marketplace','monetization','live','reels','groups','pages','user_storage','apps_download','platform_center','admin_center','profile','landing'];
+      const allowed: ActiveTabType[] = ['feed','messenger','marketplace','monetization','live','reels','friends','groups','notifications','pages','user_storage','apps_download','platform_center','admin_center','profile','landing'];
       if (saved && allowed.includes(saved)) return saved;
     } catch (_) {}
     return 'feed';
   });
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [commentsPostId, setCommentsPostId] = useState<string | null>(null);
   const selectedProfileIdRef = useRef<string | null>(null);
   selectedProfileIdRef.current = selectedProfileId;
+  const commentsPostIdRef = useRef<string | null>(null);
+  commentsPostIdRef.current = commentsPostId;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const exitPromptAtRef = useRef(0);
+  const allowExitBackRef = useRef(false);
+  const backGuardInitializedRef = useRef(false);
   const urlSyncedRef = useRef(false);
 
   // Stable tab changer — always persist so remounts / HMR / session checks cannot reset the UI
   const handleTabChange = useCallback((tab: ActiveTabType) => {
     setActiveTab(tab);
+    activeTabRef.current = tab;
+    setCommentsPostId(null);
+    commentsPostIdRef.current = null;
+    if (tab !== 'profile') {
+      setSelectedProfileId(null);
+      selectedProfileIdRef.current = null;
+    }
     try { sessionStorage.setItem('somluul_active_tab', tab); } catch (_) {}
     // Deep-link / shareable URL (SPA routing — never full page reload)
     try {
@@ -75,9 +100,12 @@ export default function App() {
       } else {
         params.delete('user');
       }
+      params.delete('comments');
       const qs = params.toString();
       const next = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
-      window.history.replaceState({ tab, user: uid }, '', next);
+      const state = { ...(window.history.state || {}) };
+      delete state.__somluulCommentEntry;
+      window.history.replaceState({ ...state, tab, user: uid }, '', next);
     } catch (_) {}
   }, []);
 
@@ -91,21 +119,64 @@ export default function App() {
       const params = new URLSearchParams(window.location.search);
       const tab = params.get('tab') as ActiveTabType | null;
       const user = params.get('user');
-      const allowed: ActiveTabType[] = ['feed','messenger','marketplace','monetization','live','reels','groups','pages','user_storage','apps_download','platform_center','admin_center','profile','landing'];
+      const comments = params.get('comments');
+      const allowed: ActiveTabType[] = ['feed','messenger','marketplace','monetization','live','reels','friends','groups','notifications','pages','user_storage','apps_download','platform_center','admin_center','profile','landing'];
       if (tab && allowed.includes(tab)) {
         setActiveTab(tab);
+        activeTabRef.current = tab;
         try { sessionStorage.setItem('somluul_active_tab', tab); } catch (_) {}
       }
       if (user) {
         setSelectedProfileId(user);
+        selectedProfileIdRef.current = user;
         setActiveTab('profile');
+        activeTabRef.current = 'profile';
+      }
+      if (comments) {
+        setCommentsPostId(comments);
+        commentsPostIdRef.current = comments;
+        setActiveTab('feed');
+        activeTabRef.current = 'feed';
       }
     } catch (_) {}
   }, []); // somluul_url_sync
 
+  const handleOpenComments = (postId: string) => {
+    setCommentsPostId(postId);
+    commentsPostIdRef.current = postId;
+    setSelectedProfileId(null);
+    selectedProfileIdRef.current = null;
+    setActiveTab('feed');
+    activeTabRef.current = 'feed';
+    try { sessionStorage.setItem('somluul_active_tab', 'feed'); } catch (_) {}
+    const params = new URLSearchParams(window.location.search);
+    params.set('tab', 'feed');
+    params.set('comments', postId);
+    params.delete('user');
+    const state = { ...(window.history.state || {}), tab: 'feed', comments: postId, __somluulCommentEntry: true };
+    window.history.pushState(state, '', `${window.location.pathname}?${params.toString()}`);
+  };
+
+  const handleCloseComments = () => {
+    if (window.history.state?.__somluulCommentEntry) {
+      window.history.back();
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    params.delete('comments');
+    params.set('tab', 'feed');
+    setCommentsPostId(null);
+    commentsPostIdRef.current = null;
+    window.history.replaceState({ ...(window.history.state || {}), tab: 'feed' }, '', `${window.location.pathname}?${params.toString()}`);
+  };
+
   const handleViewProfile = (profileId: string) => {
     setSelectedProfileId(profileId);
+    selectedProfileIdRef.current = profileId;
+    setCommentsPostId(null);
+    commentsPostIdRef.current = null;
     setActiveTab('profile');
+    activeTabRef.current = 'profile';
     try { sessionStorage.setItem('somluul_active_tab', 'profile'); } catch (_) {}
     try {
       const params = new URLSearchParams();
@@ -129,15 +200,124 @@ export default function App() {
     setToastTimeout(timeout);
   };
 
-  const checkLocalSession = async (opts?: { quiet?: boolean }) => {
-    // Only show the full-page loader on the very first boot.
-    // Re-validations must never blank the UI or reset the active tab
-    // (this was causing $ / Friends / Messenger to flash white and jump back to Feed).
-    const hasCachedSession = !!(localStorage.getItem('auth_session') || sessionStorage.getItem('auth_session'));
-    const quiet = !!opts?.quiet || hasCachedSession;
-    // Show spinner only when we have no cached session at all (true first visit)
-    if (!quiet) setIsSessionLoading(true);
+  useEffect(() => {
+    if (!session) {
+      backGuardInitializedRef.current = false;
+      return;
+    }
+    const isMobile = window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 768;
+    if (!isMobile || backGuardInitializedRef.current) return;
 
+    backGuardInitializedRef.current = true;
+    const url = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    const state = { ...(window.history.state || {}), __somluulAppRoot: true };
+    window.history.replaceState(state, '', url);
+    window.history.pushState({ ...state, __somluulBackGuard: true }, '', url);
+  }, [session]);
+
+  useEffect(() => {
+    if (!session) return;
+
+    const allowedTabs: ActiveTabType[] = ['feed','messenger','marketplace','monetization','live','reels','friends','groups','notifications','pages','user_storage','apps_download','platform_center','admin_center','profile','landing'];
+    const handlePopState = (event: PopStateEvent) => {
+      if (!event.isTrusted) return;
+      const params = new URLSearchParams(window.location.search);
+      const nextComments = params.get('comments');
+      const nextUser = params.get('user');
+      const nextTab = params.get('tab') as ActiveTabType | null;
+
+      if (nextComments) {
+        if (commentsPostIdRef.current === nextComments && event.state?.__somluulAppRoot && !event.state?.__somluulCommentEntry) {
+          params.delete('comments');
+          const feedUrl = `${window.location.pathname}?${params.toString()}`;
+          window.history.replaceState({ ...(event.state || {}), tab: 'feed' }, '', feedUrl);
+          window.history.pushState({ ...(event.state || {}), tab: 'feed', __somluulBackGuard: true }, '', feedUrl);
+          setCommentsPostId(null);
+          commentsPostIdRef.current = null;
+          setActiveTab('feed');
+          activeTabRef.current = 'feed';
+          exitPromptAtRef.current = 0;
+          return;
+        }
+        setCommentsPostId(nextComments);
+        commentsPostIdRef.current = nextComments;
+        setSelectedProfileId(null);
+        selectedProfileIdRef.current = null;
+        setActiveTab('feed');
+        activeTabRef.current = 'feed';
+        exitPromptAtRef.current = 0;
+        return;
+      }
+
+      if (commentsPostIdRef.current) {
+        setCommentsPostId(null);
+        commentsPostIdRef.current = null;
+        if (nextTab && allowedTabs.includes(nextTab)) {
+          setActiveTab(nextTab);
+          activeTabRef.current = nextTab;
+        }
+        exitPromptAtRef.current = 0;
+        return;
+      }
+
+      if (selectedProfileIdRef.current && nextUser !== selectedProfileIdRef.current) {
+        setSelectedProfileId(nextUser);
+        selectedProfileIdRef.current = nextUser;
+        const tab = nextUser ? 'profile' : (nextTab && allowedTabs.includes(nextTab) ? nextTab : 'feed');
+        setActiveTab(tab);
+        activeTabRef.current = tab;
+        exitPromptAtRef.current = 0;
+        return;
+      }
+
+      if (nextUser) {
+        setSelectedProfileId(nextUser);
+        selectedProfileIdRef.current = nextUser;
+        setActiveTab('profile');
+        activeTabRef.current = 'profile';
+        exitPromptAtRef.current = 0;
+        return;
+      }
+
+      if (nextTab && allowedTabs.includes(nextTab) && nextTab !== activeTabRef.current) {
+        setActiveTab(nextTab);
+        activeTabRef.current = nextTab;
+        exitPromptAtRef.current = 0;
+        return;
+      }
+
+      const isMobile = window.matchMedia('(pointer: coarse)').matches || window.innerWidth <= 768;
+      if (!isMobile) return;
+
+      if (allowExitBackRef.current) {
+        allowExitBackRef.current = false;
+        return;
+      }
+
+      const now = Date.now();
+      if (now - exitPromptAtRef.current <= 2200) {
+        exitPromptAtRef.current = 0;
+        allowExitBackRef.current = true;
+        window.history.back();
+        window.setTimeout(() => { allowExitBackRef.current = false; }, 1000);
+        return;
+      }
+
+      exitPromptAtRef.current = now;
+      const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      window.history.pushState({ ...(window.history.state || {}), __somluulBackGuard: true }, '', currentUrl);
+      const language = localStorage.getItem('somluul_lang');
+      showToast(
+        language === 'so' ? 'Mar kale taabo Back si aad uga baxdo' : 'Tap Back again to exit',
+        'success'
+      );
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [session, showToast]);
+
+  const checkLocalSession = async () => {
     const saved = localStorage.getItem('auth_session') || sessionStorage.getItem('auth_session');
 
     if (saved) {
@@ -188,7 +368,6 @@ export default function App() {
               };
               setSession(updatedSession);
               localStorage.setItem(`somluul_profile_backup_${retryResponse.data.user.id}`, JSON.stringify(retryResponse.data.user));
-              setIsSessionLoading(false);
               return;
             }
           } catch (restoreErr) {
@@ -208,7 +387,6 @@ export default function App() {
       }
     }
 
-    setIsSessionLoading(false);
   };
 
   useEffect(() => {
@@ -318,17 +496,6 @@ export default function App() {
     }
   };
 
-  if (isSessionLoading) {
-    return (
-      <div className="min-h-screen bg-gray-50 dark:bg-[var(--sl-bg)] flex items-center justify-center text-gray-500">
-        <div className="text-center space-y-3">
-          <RefreshCw className="animate-spin text-indigo-600 dark:text-indigo-400 mx-auto" size={32} />
-          <p className="text-sm font-semibold tracking-wider uppercase text-gray-400">Loading SomLuul Workspace...</p>
-        </div>
-      </div>
-    );
-  }
-
   return (
     <LanguageProvider>
       <ThemeProvider>
@@ -357,6 +524,9 @@ export default function App() {
                   onDownloadFile={handleDownloadFile}
                   onShowToast={showToast}
                   onViewProfile={handleViewProfile}
+                  commentsPostId={commentsPostId}
+                  onOpenComments={handleOpenComments}
+                  onCloseComments={handleCloseComments}
                 />
               )}
               {activeTab === 'messenger' && (
@@ -365,6 +535,7 @@ export default function App() {
                   authToken={session.token} 
                   onShowToast={showToast} 
                   onNavigateHome={() => handleTabChange('feed')}
+                  onNavigateNotifications={() => handleTabChange('notifications')}
                   onViewProfile={handleViewProfile}
                 />
               )}
@@ -386,6 +557,26 @@ export default function App() {
               {activeTab === 'groups' && (
                 <SectionErrorBoundary fallbackTitle="Groups">
                   <GroupsSection user={session.user} authToken={session.token} onShowToast={showToast} />
+                </SectionErrorBoundary>
+              )}
+              {activeTab === 'friends' && (
+                <SectionErrorBoundary fallbackTitle="Friends">
+                  <FriendsSection
+                    user={session.user}
+                    authToken={session.token}
+                    onShowToast={showToast}
+                    onViewProfile={handleViewProfile}
+                  />
+                </SectionErrorBoundary>
+              )}
+              {activeTab === 'notifications' && (
+                <SectionErrorBoundary fallbackTitle="Notifications">
+                  <NotificationsSection
+                    authToken={session.token}
+                    onShowToast={showToast}
+                    onTabChange={handleTabChange}
+                    onViewProfile={handleViewProfile}
+                  />
                 </SectionErrorBoundary>
               )}
               {activeTab === 'reels' && (
@@ -420,6 +611,7 @@ export default function App() {
               {activeTab === 'admin_center' && session.user.role === 'admin' && (
                 <OwnerDashboard
                   authToken={session.token}
+                  currentUserId={session.user.id}
                   onLogout={handleLogout}
                   onShowToast={showToast}
                 />

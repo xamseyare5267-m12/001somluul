@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 
 const getApiBaseUrl = () => {
   if (typeof window === 'undefined') return '';
@@ -70,6 +70,26 @@ const FALLBACK_DICTIONARY: Record<string, string> = {
   nav_downloads: 'Download Apps',
   nav_support: 'Support Center',
   nav_logout: 'Sign Out',
+  nav_pages: 'Pages',
+  nav_live: 'Live',
+  nav_website: 'Website',
+  nav_discover: 'Discover',
+  owner_role_label: 'SomLuul Owner',
+  owner_role: 'Owner',
+  owner_portal_title: 'SomLuul Owner Portal',
+  owner_portal_desc: 'Enterprise Governance Command Center',
+  search_global: 'Search...',
+  search_people_posts: 'Search people and posts...',
+  view_profile: 'View profile',
+  security_title: 'SomLuul Security',
+  security_desc: 'SomLuul uses end-to-end encryption to keep your data and conversations private and secure.',
+  ad_fast_pay: 'FAST PAY',
+  ad_offer: 'OFFER',
+  ad_transfer_desc: 'Send money home more easily, with affordable rates and reliable security.',
+  ad_storage_desc: 'Upgrade your account to 100GB of secure cloud storage, available free today.',
+  contacts_online_title: 'Contacts online',
+  contacts_active: 'Active',
+  contacts_online_desc: 'Select a contact to start a Messenger conversation.',
   welcome_back: 'Welcome to SomLuul',
   signin_desc: 'Log in to connect with the global SomLuul network',
   signup_desc: 'Sign up to start sharing and exploring',
@@ -89,6 +109,17 @@ const FALLBACK_DICTIONARY: Record<string, string> = {
   mind_placeholder: 'What is on your mind today?',
   post_btn: 'Post',
   sponsored_label: 'Sponsored Ad',
+  sponsored_ads_title: 'Sponsored Ads',
+  system_notice_title: 'Official announcement',
+  confirm_delete_announcement: 'Delete this official announcement?',
+  delete_announcement: 'Delete announcement',
+  announcement_deleted: 'Official announcement deleted.',
+  announcement_delete_failed: 'Could not delete the official announcement. Please try again.',
+  announcement_feed_desc: 'This announcement will appear on users’ home feeds.',
+  announcement_current: 'Current announcement',
+  deleting: 'Deleting…',
+  verified_ad_network: 'Verified Ad Network',
+  profile_views: 'Profile Views',
   like: 'Like',
   comment: 'Comment',
   share: 'Share',
@@ -375,6 +406,26 @@ const SOMALI_FALLBACK_DICTIONARY: Record<string, string> = {
   nav_downloads: 'Dajiso Barnaamijyada',
   nav_support: 'Taageerada & Amniga',
   nav_logout: 'Ka Bax',
+  nav_pages: 'Bogag',
+  nav_live: 'Toos',
+  nav_website: 'Qaybta Web-ka',
+  nav_discover: 'Sahami',
+  owner_role_label: 'Mulkiilaha SomLuul',
+  owner_role: 'Mulkiile',
+  owner_portal_title: 'Xarunta Mulkiilaha SomLuul',
+  owner_portal_desc: 'Xarunta maamulka iyo kormeerka SomLuul',
+  search_global: 'Raadi...',
+  search_people_posts: 'Raadi dad iyo qoraallo...',
+  view_profile: 'Eeg profile-ka',
+  security_title: 'Amniga SomLuul',
+  security_desc: 'SomLuul waxay isticmaashaa sirta dhamaadka-ilaa-dhamaadka si xogtaada iyo wada sheekaysigaagu u ahaadaan kuwo gaar ah oo ammaan ah.',
+  ad_fast_pay: 'LACAG DEGDEG AH',
+  ad_offer: 'DALAB',
+  ad_transfer_desc: 'Lacagta dalkaaga si fudud ugu dir qiime jaban iyo ammaan la isku halayn karo.',
+  ad_storage_desc: 'Akoonkaaga u kordhi ilaa 100GB oo kayd cloud ah oo ammaan ah, maanta bilaash ah.',
+  contacts_online_title: 'Xiriirrada online-ka ah',
+  contacts_active: 'Firfircoon',
+  contacts_online_desc: 'Dooro qof si aad Messenger-ka uga bilowdo wada hadal.',
   welcome_back: 'Ku soo dhawaada SomLuul',
   signin_desc: 'Soo gal si aad ula xiriirto bulshada caalamiga ah ee SomLuul',
   signup_desc: 'Is-diiwangeli si aad u bilowdo wadaaga iyo baaritaanka',
@@ -394,10 +445,21 @@ const SOMALI_FALLBACK_DICTIONARY: Record<string, string> = {
   mind_placeholder: 'Maxaa maskaxdaada ku jira maanta?',
   post_btn: 'La wadaag',
   sponsored_label: 'Xayeysiis',
+  sponsored_ads_title: 'Xayeysiisyo',
+  system_notice_title: 'Farriin rasmi ah',
+  confirm_delete_announcement: 'Ma tirtiraysaa ogeysiiska rasmiga ah?',
+  delete_announcement: 'Tirtir ogeysiiska',
+  announcement_deleted: 'Ogeysiiska rasmiga ah waa la tirtiray.',
+  announcement_delete_failed: 'Tirtiridda ogeysiiska rasmiga ah way fashilantay. Mar kale isku day.',
+  announcement_feed_desc: 'Ogeysiiskani wuxuu ka muuqan doonaa feed-ka guriga ee isticmaalayaasha.',
+  announcement_current: 'Ogeysiiska hadda muuqda',
+  deleting: 'Waa la tirtirayaa…',
+  verified_ad_network: 'Shabakad xayeysiis la xaqiijiyay',
+  profile_views: 'Daawashooyinka profile-ka',
   like: 'Jeclow',
   comment: 'Fikir ka dhiibo',
   share: 'Wadaag',
-  comments_title: 'Fikradaha',
+  comments_title: 'Faallooyinka',
   write_comment: 'Qor fikirkaaga...',
   saved_posts: 'Qoraalada la kaydiyay',
   stories_title: 'Sheekooyin',
@@ -688,6 +750,7 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [dictionary, setDictionary] = useState<Record<string, string>>({});
   const [isRtl, setIsRtl] = useState(false);
   const [appName, setAppName] = useState('SomLuul');
+  const dictionaryRequestRef = useRef(0);
   const [appLogo, setAppLogo] = useState('/somluul_logo.png');
 
   const fetchRemoteConfig = async () => {
@@ -717,14 +780,9 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const loadDictionary = async (langCode: string) => {
-    // Set immediate synchronous fallback based on language to avoid empty state flash
-    if (langCode === 'so') {
-      setDictionary(SOMALI_FALLBACK_DICTIONARY);
-    } else if (langCode === 'en') {
-      setDictionary(FALLBACK_DICTIONARY);
-    } else {
-      setDictionary(FALLBACK_DICTIONARY);
-    }
+    const requestId = ++dictionaryRequestRef.current;
+    const fallbackDictionary = langCode === 'so' ? SOMALI_FALLBACK_DICTIONARY : FALLBACK_DICTIONARY;
+    setDictionary(fallbackDictionary);
 
     try {
       const response = await fetch(`/locales/${langCode}.json`);
@@ -733,7 +791,9 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const text = await response.text();
         if (text && text.trim().startsWith('{')) {
           const dict = JSON.parse(text);
-          setDictionary(prev => ({ ...prev, ...dict }));
+          if (requestId === dictionaryRequestRef.current) {
+            setDictionary({ ...fallbackDictionary, ...dict });
+          }
         }
       }
     } catch {

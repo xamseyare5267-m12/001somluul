@@ -62,16 +62,25 @@ export function isWebrtcScale(s: ScaleStatus | null): boolean {
 /** Map scale post row → UI Post-ish shape */
 export function mapScalePost(row: any): any {
   if (!row) return row;
+  const author = row.author || {};
+  const authorId = author.id || row.author_id || row.authorId;
+  const authorName = author.name ||
+    `${author.first_name || row.author_first_name || ''} ${author.last_name || row.author_last_name || ''}`.trim();
   return {
     ...row,
     id: row.id,
     authorId: row.author_id || row.authorId,
-    author: row.author || {
-      id: row.author_id,
-      first_name: row.author_first_name || '',
-      last_name: row.author_last_name || '',
-      username: row.author_username || '',
-      avatar: row.author_avatar || null,
+    author: {
+      ...author,
+      id: authorId,
+      name: authorName,
+      handle: author.handle || author.username || row.author_username || '',
+      avatar: author.avatar || row.author_avatar || null,
+      isFollowing: typeof author.isFollowing === 'boolean'
+        ? author.isFollowing
+        : typeof row.author_is_following === 'boolean'
+          ? row.author_is_following
+          : undefined,
     },
     content: row.content || '',
     mediaType: row.media_type || row.mediaType || 'text',
@@ -88,6 +97,55 @@ export function mapScalePost(row: any): any {
     reactions: row.reactions || {},
     comments: row.comments || [],
   };
+}
+
+export async function fetchSavedPostIds(): Promise<string[]> {
+  const res = await axios.get('/api/posts/saved', { timeout: 15000 });
+  if (!Array.isArray(res.data?.postIds)) {
+    throw new Error('Saved posts response was invalid.');
+  }
+  return res.data.postIds.filter((id: unknown): id is string => typeof id === 'string');
+}
+
+export async function setPostSaved(postId: string, isSaved: boolean): Promise<boolean> {
+  const res = await axios.put(`/api/posts/${encodeURIComponent(postId)}/save`, { isSaved });
+  if (typeof res.data?.isSaved !== 'boolean') {
+    throw new Error('Saved post update response was invalid.');
+  }
+  return res.data.isSaved;
+}
+
+export async function setProfileFollowing(profileId: string, isFollowing: boolean): Promise<any> {
+  const status = await getScaleStatus();
+  const encodedId = encodeURIComponent(profileId);
+
+  if (status?.scaleMode && status.profilesRepo) {
+    const url = `/api/scale/follow/${encodedId}`;
+    const res = isFollowing
+      ? await axios.post(url, {})
+      : await axios.delete(url);
+    if (res.data?.isFollowing !== isFollowing) {
+      throw new Error('Follow update response was invalid.');
+    }
+    return res.data;
+  }
+
+  const res = await axios.post(`/api/profiles/${encodedId}/follow`, { following: isFollowing });
+  if (typeof res.data?.isFollowing !== 'boolean') {
+    throw new Error('Follow update response was invalid.');
+  }
+  return res.data;
+}
+
+export async function fetchProfileFollowState(profileId: string): Promise<any | null> {
+  const status = await getScaleStatus();
+  if (!status?.scaleMode || !status.profilesRepo) return null;
+
+  const res = await axios.get(`/api/scale/follow/${encodeURIComponent(profileId)}`);
+  if (typeof res.data?.isFollowing !== 'boolean') {
+    throw new Error('Follow state response was invalid.');
+  }
+  return res.data;
 }
 
 export async function fetchFeedPosts(params?: {
@@ -162,17 +220,20 @@ export async function reactToPost(postId: string, reaction = 'like'): Promise<an
 }
 
 export async function commentOnPost(postId: string, content: string, parentId?: string): Promise<any> {
+  const extractComment = (data: any) => data?.comment || (
+    Array.isArray(data?.comments) ? data.comments[data.comments.length - 1] : data
+  );
   const status = await getScaleStatus();
   if (isPostsScale(status)) {
     try {
       const res = await axios.post(`/api/scale/posts/${postId}/comments`, { content, parentId });
-      return res.data?.comment || res.data;
+      return extractComment(res.data);
     } catch {
       /* fall through */
     }
   }
   const res = await axios.post(`/api/posts/${postId}/comment`, { content, parentId });
-  return res.data;
+  return extractComment(res.data);
 }
 
 /** Upload large files directly to Supabase to avoid serverless request-body limits. */

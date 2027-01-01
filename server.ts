@@ -14,7 +14,6 @@ import {
   authenticateUser,
   resetUserPassword,
   updateProfile,
-  toggleFollowUser,
   toggleBlockUser,
   deleteUserAccount,
   saveFileRecord,
@@ -107,7 +106,8 @@ const createMailTransporter = () => {
 // Send Verification Email
 async function sendVerificationEmail(email: string, code: string): Promise<boolean> {
   const transporter = createMailTransporter();
-  const from = process.env.SMTP_FROM || '"SomLuul App" <no-reply@somluul.com>';
+  const from = process.env.SMTP_FROM ||
+    (process.env.SMTP_USER ? `"SomLuul App" <${process.env.SMTP_USER}>` : '"SomLuul App" <no-reply@somluul.com>');
 
   const subject = `SomLuul App: Koodhka Xaqiijinta - ${code}`;
   const htmlContent = `
@@ -122,7 +122,7 @@ async function sendVerificationEmail(email: string, code: string): Promise<boole
         <span style="font-size: 32px; font-weight: bold; letter-spacing: 4px; color: #3b82f6;">${code}</span>
       </div>
       
-      <p style="color: #64748b; font-size: 14px; line-height: 1.5;">Koodhkan wuxuu dhacayaa 15 daqiiqo ka dib. Fadlan cidna ha la wadaagin koodhkan.</p>
+      <p style="color: #64748b; font-size: 14px; line-height: 1.5;">Koodhkan wuxuu dhacayaa 10 daqiiqo ka dib. Fadlan cidna ha la wadaagin koodhkan.</p>
       <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 32px 0;" />
       <div style="text-align: center; color: #94a3b8; font-size: 12px;">
         <p>© 2026 SomLuul Global App. All rights reserved.</p>
@@ -145,7 +145,7 @@ async function sendVerificationEmail(email: string, code: string): Promise<boole
       return false;
     }
   } else {
-    console.warn(`[Mail] SMTP is not fully configured. Email was not sent. Here is the verification code: ${code}`);
+    console.warn('[Mail] SMTP is not fully configured. Verification email was not sent.');
     return false;
   }
 }
@@ -778,6 +778,10 @@ async function startServer() {
   const JWT_SECRET = process.env.JWT_SECRET || '';
   const OTP_SECRET = process.env.OTP_SECRET || JWT_SECRET;
   const hashOtp = (code: string) => crypto.createHmac('sha256', OTP_SECRET).update(String(code)).digest('hex');
+  const allowDevelopmentOtp = () =>
+    process.env.NODE_ENV !== 'production' &&
+    !process.env.VERCEL &&
+    process.env.ALLOW_DEV_OTP !== '0';
   const otpMatches = (stored: unknown, supplied: string) => {
     if (!stored) return false; const value=String(stored), candidate=hashOtp(supplied);
     if (/^[a-f0-9]{64}$/i.test(value)) return crypto.timingSafeEqual(Buffer.from(value),Buffer.from(candidate));
@@ -1239,7 +1243,7 @@ async function startServer() {
 
     try { await ensureDbHydrated(); } catch (_) {}
 
-    const { email, password, first_name, last_name, username, bio, dob, phone, gender, deviceId } = req.body;
+    const { email, password, first_name, last_name, username, bio, dob, phone, gender } = req.body;
     if (!email || !password || !first_name || !last_name) {
       res.status(400).json({ error: 'Fadlan buuxi dhammaan xogta muhiimka ah (Email, Password, Name).' });
       return;
@@ -1247,8 +1251,8 @@ async function startServer() {
     const signupPassword=String(password); if(signupPassword.length<8||signupPassword.length>128||!/[A-Za-z]/.test(signupPassword)||!/\d/.test(signupPassword)){return res.status(400).json({error:'Password-ku waa inuu u dhexeeyaa 8 ilaa 128 xaraf oo uu leeyahay xaraf iyo lambar.'});}
 
     const db = readDB();
-    const normalizedEmail = email.toLowerCase().trim();
-    if (db.profiles.some(p => p.email === normalizedEmail)) {
+    const normalizedEmail = String(email).toLowerCase().trim();
+    if (db.profiles.some(p => String(p.email || '').trim().toLowerCase() === normalizedEmail)) {
       res.status(400).json({ error: 'Email-kan horey ayaa loo diiwaan geliyay.' });
       return;
     }
@@ -1291,23 +1295,49 @@ async function startServer() {
       return;
     }
 
-    // Automatically create a device session and log the user in immediately
-    const sessionDetail = registerDeviceSession(result.user.id, req, deviceId);
-    const dbRefreshed = readDB();
-    const registeredUser = dbRefreshed.profiles.find(p => p.id === result.user!.id)!;
+    const dbWithOtp = readDB();
+    const registeredUser = dbWithOtp.profiles.find(p => p.id === result.user!.id);
+    if (!registeredUser) {
+      res.status(500).json({ error: 'Akoonka waa la sameeyay, laakiin xogtiisa xaqiijinta lama diyaarin.' });
+      return;
+    }
 
-    // Persist to cloud so login works on other devices / cold starts (Vercel)
-    try { await writeDBAsync(readDB()); } catch (_) {}
+    const code = String(crypto.randomInt(100000, 1000000));
+    registeredUser.email_verified = false;
+    registeredUser.verification_code = hashOtp(code);
+    registeredUser.verification_code_expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    registeredUser.updated_at = new Date().toISOString();
+    writeDB(dbWithOtp);
 
-    const payload: any = {
-      message: 'Akoonkaaga waa la sameeyay si guul leh! Waxaad ku jirtaa web-ka — app soo dejin ma aha qasab.',
-      session: {
-        user: registeredUser,
-        token: sessionDetail.token,
-        deviceId: sessionDetail.id
-      }
-    };
-    res.status(201).json(payload);
+    try {
+      await writeDBAsync(readDB());
+    } catch (error) {
+      console.error('[Auth] Could not persist pending account verification:', error);
+      res.status(503).json({ error: 'Akoonka si ammaan ah looma kaydin. Fadlan mar kale isku day.' });
+      return;
+    }
+
+    const mailSent = await sendVerificationEmail(registeredUser.email, code);
+    const devOtpAllowed = allowDevelopmentOtp();
+    if (!mailSent && !devOtpAllowed) {
+      res.status(503).json({
+        error: 'Akoonka waa la sameeyay, laakiin OTP-ga email-ka lama diri karin. Maamuluhu ha dejiyo SMTP.',
+        email: normalizedEmail,
+        requiresVerification: true,
+        mailSent: false,
+      });
+      return;
+    }
+
+    res.status(201).json({
+      message: mailSent
+        ? 'Akoonka waa la sameeyay. Koodhka 6-da lambar ah ayaa email-kaaga loo diray.'
+        : 'SMTP lama dejin; isticmaal koodhka horumarinta ee muuqda si aad email-ka u xaqiijiso.',
+      email: normalizedEmail,
+      requiresVerification: true,
+      mailSent,
+      ...(!mailSent && devOtpAllowed ? { verificationCode: code } : {}),
+    });
   });
 
   app.post('/api/auth/restore-session', (req, res) => {
@@ -1342,9 +1372,9 @@ async function startServer() {
   });
 
   app.post('/api/auth/login', async (req, res) => {
-    let { email, password, deviceId } = req.body;
-    email = (email || '').trim().toLowerCase();
-    password = (password || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    const { deviceId } = req.body || {};
 
     if (!email || !password) {
       res.status(400).json({ error: 'Fadlan geli Email-ka iyo Password-ka.' });
@@ -1359,25 +1389,43 @@ async function startServer() {
       return;
     }
 
+    if (result.user.email_verified === false && !result.user.verification_code) {
+      // Older signups were auto-logged-in and never received an email OTP.
+      // Preserve access for those accounts while requiring verification for new pending registrations.
+      const db = readDB();
+      const legacyUser = db.profiles.find(p => p.id === result.user!.id);
+      if (legacyUser) {
+        legacyUser.email_verified = true;
+        legacyUser.updated_at = new Date().toISOString();
+        writeDB(db);
+        result.user.email_verified = true;
+      }
+    }
+
     if (result.user.email_verified === false) {
       const db = readDB();
-      const user = db.profiles.find(p => p.id === result.user!.id)!;
+      const user = db.profiles.find(p => p.id === result.user!.id);
+      if (!user) {
+        res.status(404).json({ error: 'Akoonka lama helin. Fadlan mar kale isku day.' });
+        return;
+      }
       const newCode = String(crypto.randomInt(100000, 1000000));
       user.verification_code = hashOtp(newCode);
       user.verification_code_expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
       user.updated_at = new Date().toISOString();
       writeDB(db);
 
-      // Send real verification email in background
-      sendVerificationEmail(user.email, newCode);
+      const mailSent = await sendVerificationEmail(user.email, newCode);
 
-      const allowDevOtp = process.env.ALLOW_DEV_OTP === '1';
       const body: any = {
-        error: 'Email-kaaga weli lama xaqiijin. Koodh cusub ayaa loo diray email-kaaga.',
+        error: mailSent
+          ? 'Email-kaaga weli lama xaqiijin. Koodh cusub ayaa email-kaaga loo diray.'
+          : 'Email-kaaga weli lama xaqiijin, OTP-gana email looma diri karin. Maamuluhu ha dejiyo SMTP.',
         notVerified: true,
         email: user.email,
+        mailSent,
       };
-      if (allowDevOtp) body.verificationCode = newCode;
+      if (!mailSent && allowDevelopmentOtp()) body.verificationCode = newCode;
       res.status(403).json(body);
       return;
     }
@@ -1409,7 +1457,7 @@ async function startServer() {
 
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
-    const userIndex = db.profiles.findIndex(p => p.email === normalizedEmail);
+    const userIndex = db.profiles.findIndex(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
 
     if (userIndex === -1) {
       res.status(404).json({ error: 'Xisaabtan lama helin.' });
@@ -1441,7 +1489,7 @@ async function startServer() {
   });
 
   // Resend Email Verification Code
-  app.post('/api/auth/email/resend-code', (req, res) => {
+  app.post('/api/auth/email/resend-code', async (req, res) => {
     const { email } = req.body;
     if (!email) {
       res.status(400).json({ error: 'Email ayaa loo baahan yahay.' });
@@ -1450,7 +1498,7 @@ async function startServer() {
 
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
-    const user = db.profiles.find(p => p.email === normalizedEmail);
+    const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
 
     if (!user) {
       res.status(404).json({ error: 'Xisaabtan lama helin.' });
@@ -1459,14 +1507,23 @@ async function startServer() {
 
     const newCode = String(crypto.randomInt(100000, 1000000));
     user.verification_code = hashOtp(newCode);
+    user.verification_code_expires = new Date(Date.now() + 10 * 60 * 1000).toISOString();
     user.updated_at = new Date().toISOString();
     writeDB(db);
 
-    // Send real verification email in the background
-    sendVerificationEmail(normalizedEmail, newCode);
+    const mailSent = await sendVerificationEmail(user.email, newCode);
+    if (!mailSent && !allowDevelopmentOtp()) {
+      res.status(503).json({
+        error: 'OTP-ga dib looma diri karin. Hubi dejinta SMTP, kadib mar kale isku day.',
+        mailSent: false,
+      });
+      return;
+    }
 
     res.json({
-      message: 'Koodh cusub ayaa loo diray email-kaaga.'
+      message: mailSent ? 'Koodh cusub ayaa email-kaaga loo diray.' : 'SMTP lama dejin; isticmaal koodhka horumarinta.',
+      mailSent,
+      ...(!mailSent && allowDevelopmentOtp() ? { verificationCode: newCode } : {}),
     });
   });
 
@@ -1533,9 +1590,7 @@ async function startServer() {
     }
 
     // No Twilio: only allow code in response when explicitly in development AND ALLOW_DEV_OTP=1
-    const allowDevOtp =
-      process.env.ALLOW_DEV_OTP === '1' ||
-      (process.env.NODE_ENV !== 'production' && !process.env.VERCEL && process.env.ALLOW_DEV_OTP !== '0');
+    const allowDevOtp = allowDevelopmentOtp();
 
     if (allowDevOtp) {
       console.warn(`[SMS] Twilio not configured (${sms.error}). Dev OTP for ${fullPhone}: ${otpCode}`);
@@ -1905,7 +1960,7 @@ async function startServer() {
     }
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
-    const user = db.profiles.find(p => p.email === normalizedEmail);
+    const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
     
     if (user) {
       const recoveryCode = String(crypto.randomInt(100000, 1000000));
@@ -1935,7 +1990,7 @@ async function startServer() {
 
     const db = readDB();
     const normalizedEmail = email.toLowerCase().trim();
-    const user = db.profiles.find(p => p.email === normalizedEmail);
+    const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
 
     if (!user) {
       res.status(404).json({ error: 'Xisaabtan lama helin.' });
@@ -2073,9 +2128,18 @@ async function startServer() {
     return owner;
   }
 
-  function publicProfilePayload(p: any, currentUserId: string | null) {
+  function publicProfilePayload(p: any, currentUserId: string | null, currentUser?: any) {
     const isFollowing = currentUserId && p.followers ? p.followers.includes(currentUserId) : false;
     const isSelf = !!(currentUserId && p.id === currentUserId);
+    const friendshipState = !currentUserId || isSelf
+      ? undefined
+      : (p.friends || []).includes(currentUserId) || (currentUser?.friends || []).includes(p.id)
+        ? 'friends'
+        : (p.friendRequests || []).includes(currentUserId)
+          ? 'sent'
+          : (currentUser?.friendRequests || []).includes(p.id)
+            ? 'received'
+            : 'none';
     return {
       id: p.id,
       first_name: p.first_name,
@@ -2092,6 +2156,7 @@ async function startServer() {
       verified: p.role === 'admin' || !!(p as any).verified,
       created_at: p.created_at,
       isFollowing,
+      friendshipState,
       followersCount: p.followers ? p.followers.length : 0,
       followingCount: p.following ? p.following.length : 0,
       email: isSelf ? p.email : undefined,
@@ -2116,7 +2181,8 @@ async function startServer() {
         currentUserId = null;
       }
     }
-    const list = db.profiles.map(p => publicProfilePayload(p, currentUserId));
+    const currentUser = currentUserId ? db.profiles.find(p => p.id === currentUserId) : null;
+    const list = db.profiles.map(p => publicProfilePayload(p, currentUserId, currentUser));
     res.json(list);
   });
 
@@ -2169,11 +2235,12 @@ async function startServer() {
       return;
     }
 
-    res.json(publicProfilePayload(p, currentUserId));
+    const currentUser = currentUserId ? db.profiles.find((profile: any) => profile.id === currentUserId) : null;
+    res.json(publicProfilePayload(p, currentUserId, currentUser));
   });
 
   // Follow/Unfollow toggle
-  app.post('/api/profiles/:id/follow', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
+  app.post('/api/profiles/:id/follow', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
     const targetId = req.params.id;
     const currentUserId = req.user!.id;
 
@@ -2182,15 +2249,51 @@ async function startServer() {
       return;
     }
 
-    const result = toggleFollowUser(currentUserId, targetId);
-    if (!result.success) {
+    try {
+      await ensureDbHydrated();
+    } catch (error) {
+      console.error('[Follow] Could not load profiles before updating follow:', error);
+      res.status(503).json({ error: 'Follow-ka lama cusboonaysiin karin. Mar kale isku day.' });
+      return;
+    }
+
+    const previousDb = structuredClone(readDB());
+    const db = readDB();
+    const follower = db.profiles.find(profile => profile.id === currentUserId);
+    const target = db.profiles.find(profile => profile.id === targetId);
+    if (!follower || !target) {
       res.status(404).json({ error: 'Qofkaan lama helin.' });
       return;
     }
 
-    if (result.isFollowing) {
-      const db = readDB();
-      if (!db.notifications) db.notifications = [];
+    if (!Array.isArray(follower.following)) follower.following = [];
+    if (!Array.isArray(follower.followers)) follower.followers = [];
+    if (!Array.isArray(target.followers)) target.followers = [];
+    if (!Array.isArray(target.following)) target.following = [];
+    const wasFollowing = follower.following.includes(targetId);
+    const isFollowing = typeof req.body?.following === 'boolean'
+      ? req.body.following
+      : !wasFollowing;
+
+    if (isFollowing !== wasFollowing) {
+      if (isFollowing) {
+        follower.following.push(targetId);
+        target.followers.push(currentUserId);
+      } else {
+        follower.following = follower.following.filter(id => id !== targetId);
+        target.followers = target.followers.filter(id => id !== currentUserId);
+      }
+
+      follower.followersCount = follower.followers.length;
+      follower.followingCount = follower.following.length;
+      target.followersCount = target.followers.length;
+      target.followingCount = target.following.length;
+      follower.updated_at = new Date().toISOString();
+      target.updated_at = new Date().toISOString();
+    }
+
+    if (isFollowing && !wasFollowing) {
+      if (!Array.isArray(db.notifications)) db.notifications = [];
       const sender = db.profiles.find(p => p.id === currentUserId);
       db.notifications.unshift({
         id: generateId(),
@@ -2204,14 +2307,24 @@ async function startServer() {
         read: false,
         created_at: new Date().toISOString()
       });
-      writeDB(db);
+    }
+
+    if (isFollowing !== wasFollowing) {
+      try {
+        await writeDBAsync(db);
+      } catch (error) {
+        writeDB(previousDb);
+        console.error('[Follow] Could not durably save follow state:', error);
+        res.status(503).json({ error: 'Follow-ka lama kaydin karin. Mar kale isku day.' });
+        return;
+      }
     }
 
     res.json({
       success: true,
-      isFollowing: result.isFollowing,
-      user: result.follower,
-      target: result.target
+      isFollowing,
+      user: follower,
+      target
     });
   });
 
@@ -2225,20 +2338,32 @@ async function startServer() {
       res.status(400).json({ error: result.message, state: result.state });
       return;
     }
-    // Notify on send/accept
+    // Notify the recipient when a request is sent or accepted.
     if (action === 'send' || action === 'accept') {
       const db = readDB();
       if (!db.notifications) db.notifications = [];
       const sender = db.profiles.find(p => p.id === req.user!.id);
+      const recipient = db.profiles.find(p => p.id === targetId);
+      const isSomali = recipient?.language?.toLowerCase().startsWith('so') || false;
+      const accepted = action === 'accept' || result.state === 'friends';
+      const senderName = sender ? `${sender.first_name} ${sender.last_name}`.trim() : (isSomali ? 'Qof' : 'Someone');
       db.notifications.unshift({
-        id: `n-${Date.now()}`,
+        id: generateId(),
         userId: targetId,
-        type: action === 'accept' ? 'friend_accept' : 'friend_request',
-        title: action === 'accept' ? 'Friend request accepted' : 'New friend request',
-        body: `${sender ? `${sender.first_name} ${sender.last_name}` : 'Someone'} ${action === 'accept' ? 'accepted your friend request' : 'sent you a friend request'}`,
+        type: accepted ? 'friend_accept' : 'friend_request',
+        title: accepted
+          ? (isSomali ? 'Codsiga saaxiibtinimada waa la aqbalay' : 'Friend request accepted')
+          : (isSomali ? 'Codsi saaxiibtinimo cusub' : 'New friend request'),
+        body: accepted
+          ? (isSomali ? `${senderName} ayaa aqbalay codsigaaga saaxiibtinimo.` : `${senderName} accepted your friend request.`)
+          : (isSomali ? `${senderName} ayaa kuu soo diray codsi saaxiibtinimo.` : `${senderName} sent you a friend request.`),
+        senderId: req.user!.id,
+        senderName,
+        senderAvatar: sender?.avatar || null,
+        read: false,
         isRead: false,
         created_at: new Date().toISOString(),
-        link: `/profile/${req.user!.id}`
+        link: '/?tab=friends'
       } as any);
       writeDB(db);
     }
@@ -2795,9 +2920,11 @@ async function startServer() {
           ...withPerUserState,
           author: {
             ...withPerUserState.author,
+            id: authorProfile.id,
             name: `${authorProfile.first_name || ''} ${authorProfile.last_name || ''}`.trim() || withPerUserState.author.name,
             avatar: cleanAvatar || null,
-            handle: safeHandle
+            handle: safeHandle,
+            isFollowing: !!(viewerId && authorProfile.followers?.includes(viewerId))
           }
         };
       }
@@ -2822,6 +2949,66 @@ async function startServer() {
       totalPages: Math.ceil(total / limit) || 1,
       hasMore: start + limit < total
     });
+  });
+
+  app.get('/api/posts/saved', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      await ensureDbHydrated();
+    } catch (error) {
+      console.error('[Saved posts] Could not load saved-post state:', error);
+      res.status(503).json({ error: 'Qoraallada la kaydiyay lama soo heli karin.' });
+      return;
+    }
+
+    const db = readDB();
+    const savedPosts = Array.isArray(db.savedPosts) ? db.savedPosts : [];
+    res.json({
+      postIds: savedPosts
+        .filter(savedPost => savedPost.userId === req.user!.id)
+        .map(savedPost => savedPost.postId),
+    });
+  });
+
+  app.put('/api/posts/:id/save', authMiddleware, async (req: AuthenticatedRequest, res: Response) => {
+    const postId = String(req.params.id || '').trim();
+    if (!postId || postId.length > 200 || typeof req.body?.isSaved !== 'boolean') {
+      res.status(400).json({ error: 'A valid post ID and isSaved value are required.' });
+      return;
+    }
+
+    try {
+      await ensureDbHydrated();
+    } catch (error) {
+      console.error('[Saved posts] Could not load database before saving:', error);
+      res.status(503).json({ error: 'Qoraalka lama kaydin karin. Mar kale isku day.' });
+      return;
+    }
+
+    const previousDb = structuredClone(readDB());
+    const db = readDB();
+    if (!Array.isArray(db.savedPosts)) db.savedPosts = [];
+    const userId = req.user!.id;
+    const wasSaved = db.savedPosts.some(savedPost => savedPost.userId === userId && savedPost.postId === postId);
+    const isSaved = req.body.isSaved;
+
+    if (isSaved && !wasSaved) {
+      db.savedPosts.push({ userId, postId, created_at: new Date().toISOString() });
+    } else if (!isSaved && wasSaved) {
+      db.savedPosts = db.savedPosts.filter(savedPost => savedPost.userId !== userId || savedPost.postId !== postId);
+    }
+
+    if (isSaved !== wasSaved) {
+      try {
+        await writeDBAsync(db);
+      } catch (error) {
+        writeDB(previousDb);
+        console.error('[Saved posts] Could not durably save bookmark:', error);
+        res.status(503).json({ error: 'Qoraalka lama kaydin karin. Mar kale isku day.' });
+        return;
+      }
+    }
+
+    res.json({ success: true, isSaved });
   });
 
   app.post('/api/posts', async (req, res, next) => {
@@ -3286,8 +3473,9 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
     const db = readDB();
     const now = Date.now();
     const STORY_TTL_MS = 24 * 60 * 60 * 1000;
-    const all = db.stories || [];
+    const all = Array.isArray(db.stories) ? db.stories : [];
     const active = all.filter((s: any) => {
+      if (!s || typeof s !== 'object') return false;
       const created = new Date(s.created_at || 0).getTime();
       if (!created || Number.isNaN(created)) return false;
       return (now - created) < STORY_TTL_MS;
@@ -3309,9 +3497,7 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
     if (rejectIfExplicit(res, mediaUrl, mediaType, caption)) return;
 
     const db = readDB();
-    if (!db.stories) {
-      db.stories = [];
-    }
+    db.stories = Array.isArray(db.stories) ? db.stories.filter((story: any) => story && typeof story === 'object') : [];
 
     const user = req.user!;
     let isVideo = mediaType === 'video';
@@ -3344,8 +3530,8 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
   // Record a story view (who watched)
   app.post('/api/stories/:id/view', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    if (!db.stories) db.stories = [];
-    const story: any = db.stories.find((s: any) => s.id === req.params.id);
+    db.stories = Array.isArray(db.stories) ? db.stories : [];
+    const story: any = db.stories.find((s: any) => s && typeof s === 'object' && s.id === req.params.id);
     if (!story) {
       res.status(404).json({ error: 'Story not found' });
       return;
@@ -3370,7 +3556,8 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
 
   app.get('/api/stories/:id/viewers', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    const story: any = (db.stories || []).find((s: any) => s.id === req.params.id);
+    const stories = Array.isArray(db.stories) ? db.stories : [];
+    const story: any = stories.find((s: any) => s && typeof s === 'object' && s.id === req.params.id);
     if (!story) {
       res.status(404).json({ error: 'Story not found' });
       return;
@@ -3386,15 +3573,15 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
   // --- NOTIFICATIONS ENDPOINTS ---
   app.get('/api/notifications', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    if (!db.notifications) db.notifications = [];
-    const userNotifications = db.notifications.filter(n => n.userId === req.user!.id);
+    const notifications = Array.isArray(db.notifications) ? db.notifications : [];
+    const userNotifications = notifications.filter(n => Boolean(n && n.userId === req.user!.id));
     res.json(userNotifications);
   });
 
   app.post('/api/notifications/:id/read', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    if (!db.notifications) db.notifications = [];
-    const noti = db.notifications.find(n => n.id === req.params.id && n.userId === req.user!.id);
+    const notifications = Array.isArray(db.notifications) ? db.notifications : [];
+    const noti = notifications.find(n => Boolean(n && n.id === req.params.id && n.userId === req.user!.id));
     if (noti) {
       noti.read = true;
       writeDB(db);
@@ -3404,7 +3591,7 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
 
   app.post('/api/notifications/read-all', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    if (!db.notifications) db.notifications = [];
+    db.notifications = Array.isArray(db.notifications) ? db.notifications.filter(n => Boolean(n && typeof n === 'object')) : [];
     db.notifications.forEach(n => {
       if (n.userId === req.user!.id) {
         n.read = true;
@@ -3416,8 +3603,8 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
 
   app.post('/api/notifications/clear-all', authMiddleware, (req: AuthenticatedRequest, res: Response) => {
     const db = readDB();
-    if (!db.notifications) db.notifications = [];
-    db.notifications = db.notifications.filter(n => n.userId !== req.user!.id);
+    const notifications = Array.isArray(db.notifications) ? db.notifications : [];
+    db.notifications = notifications.filter(n => Boolean(n && typeof n === 'object' && n.userId !== req.user!.id));
     writeDB(db);
     res.json({ success: true });
   });
@@ -3506,6 +3693,15 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
       const isProd = process.env.NODE_ENV === 'production' || !!process.env.VERCEL;
       const configuredOwnerUsername = String(process.env.OWNER_USERNAME || '').trim().toLowerCase();
 
+      if (!configuredOwnerUsername) {
+        res.status(503).json({ error: 'Owner account is not configured. Set OWNER_USERNAME in the server environment.' });
+        return;
+      }
+      if (isProd && !String(process.env.OWNER_PASSWORD || '').trim()) {
+        res.status(503).json({ error: 'Owner configuration is incomplete. Set OWNER_USERNAME and OWNER_PASSWORD.' });
+        return;
+      }
+
       if (ownerBruteForce.lockUntil && ownerBruteForce.lockUntil > Date.now()) {
         const minutesRemaining = Math.ceil((ownerBruteForce.lockUntil - Date.now()) / 60000);
         res.status(403).json({ error: `Nidaamka waa la xiray brute force awgeed! Fadlan sug ${minutesRemaining} daqiiqo.` });
@@ -3524,14 +3720,6 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
       }
 
       const configuredOwnerEmail = String(process.env.OWNER_EMAIL || '').trim().toLowerCase();
-      if (!configuredOwnerUsername) {
-        res.status(503).json({ error: 'Owner account is not configured. Set OWNER_USERNAME and OWNER_PASSWORD in environment variables.' });
-        return;
-      }
-      if (isProd && !process.env.OWNER_PASSWORD) {
-        res.status(503).json({ error: 'Owner configuration is incomplete. Set OWNER_USERNAME and OWNER_PASSWORD.' });
-        return;
-      }
       const db = readDB();
       let ownerProfile = db.profiles.find(p =>
         (configuredOwnerEmail && p.email.toLowerCase() === configuredOwnerEmail) ||
@@ -3541,7 +3729,7 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
       // Owner password: always honour OWNER_PASSWORD from env as a master key.
       // This prevents "sometimes works / sometimes fails" when the local db.json
       // hash drifts from the env value (common after clean installs / deploys).
-      const configuredOwnerPassword = String(process.env.OWNER_PASSWORD || '').trim();
+      const configuredOwnerPassword = String(process.env.OWNER_PASSWORD || '');
       const isPlaceholder =
         !configuredOwnerPassword ||
         configuredOwnerPassword === 'replace-with-a-strong-owner-password' ||
@@ -3899,6 +4087,22 @@ app.post('/api/posts/:id/comment', authMiddleware, (req: AuthenticatedRequest, r
     });
 
     res.json({ success: true, message: 'Fariinta ogeysiiska broadcast-ka waa la diray!' });
+  });
+
+  app.delete('/api/owner/broadcast', authMiddleware, ownerMiddleware, (req: AuthenticatedRequest, res: Response) => {
+    const db = readDB();
+    db.system_notice = '';
+    writeDB(db);
+
+    systemAuditLogs.unshift({
+      id: generateId(),
+      actor_name: `${req.user!.first_name} ${req.user!.last_name}`.trim(),
+      actor_role: 'owner',
+      action_details: 'Cleared the system-wide announcement.',
+      timestamp: new Date().toISOString()
+    });
+
+    res.json({ success: true });
   });
 
   // Push notifications

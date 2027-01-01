@@ -22,9 +22,11 @@ export interface Profile {
   followingCount?: number;
   following?: string[];
   followers?: string[];
+  isFollowing?: boolean;
   cover_photo?: string | null;
   friends?: string[];
   friendRequests?: string[];
+  friendshipState?: 'none' | 'sent' | 'received' | 'friends';
   username?: string;
   is_username_custom?: boolean;
   login_method?: 'email' | 'phone' | 'google' | 'facebook' | 'apple';
@@ -94,6 +96,7 @@ export interface Post {
     avatar: string;
     handle: string;
     verified?: boolean;
+    isFollowing?: boolean;
   };
   content: string;
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'article' | 'poll';
@@ -119,6 +122,7 @@ export interface Post {
 
 export interface Comment {
   id: string;
+  parentId?: string;
   authorId?: string;
   authorName: string;
   authorAvatar: string | null;
@@ -128,8 +132,9 @@ export interface Comment {
 
 export interface Story {
   id: string;
+  authorId?: string;
   authorName: string;
-  authorAvatar: string;
+  authorAvatar: string | null;
   mediaUrl: string;
   mediaType?: string;
   isUnread: boolean;

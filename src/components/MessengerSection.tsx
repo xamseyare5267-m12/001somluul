@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios'
 import { fetchChatRooms, fetchChatMessages, sendChatMessage, deleteChatMessage, sendWebrtcSignal, pollWebrtcSignals, fetchIceServers, uploadMediaFile, prefetchScaleStatus } from '../lib/scaleClient'
 import { connectRealtime } from '../lib/realtimeClient';
@@ -10,10 +10,10 @@ import {
   Info, ShieldAlert, BadgeInfo, Users, Check, Plus, MessageSquare, X, 
   Heart, Radio, Trash2, Edit2, MapPin, UserSquare, Star, CheckCircle, 
   AlertCircle, Lock, CornerUpLeft, Forward, Copy, Pin, Wifi, WifiOff, RefreshCw,
-  ArrowLeft, Image as ImageIcon, Square, BellRing
+  ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Square, BellRing
 } from 'lucide-react';
 
-import { ChatRoom, ChatMessage } from '../types';
+import { ChatRoom, ChatMessage, Story } from '../types';
 
 // Sound Utilities & Audio Recorder
 import { 
@@ -41,6 +41,7 @@ interface MessengerSectionProps {
   authToken: string;
   onShowToast?: (message: string, type: 'success' | 'error') => void;
   onNavigateHome?: () => void;
+  onNavigateNotifications?: () => void;
   onViewProfile?: (userId: string) => void;
 }
 
@@ -52,6 +53,14 @@ interface InAppNotification {
   roomId: string;
 }
 
+interface MessengerStoryGroup {
+  authorId?: string;
+  authorName: string;
+  authorAvatar: string | null;
+  items: Story[];
+  hasUnread: boolean;
+}
+
 const normalizeMessageType = (value: unknown): ChatMessage['type'] => {
   if (value === 'audio' || value === 'voice_note') return 'voice';
   if (value === 'text' || value === 'image' || value === 'video' || value === 'file' || value === 'voice' || value === 'location') {
@@ -60,7 +69,7 @@ const normalizeMessageType = (value: unknown): ChatMessage['type'] => {
   return 'text';
 };
 
-export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authToken, onShowToast, onNavigateHome, onViewProfile }) => {
+export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authToken, onShowToast, onNavigateHome, onNavigateNotifications, onViewProfile }) => {
   const { t, language } = useLanguage();
 
   const triggerAlert = (message: string, type: 'success' | 'error' = 'success') => {
@@ -74,6 +83,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   // --- CORE STATE DRIVERS ---
   const [networkStatus, setNetworkStatus] = useState<'online' | 'offline'>('online');
   const [offlineQueue, setOfflineQueue] = useState<ChatMessage[]>([]);
+  const [onlineUsers, setOnlineUsers] = useState<Record<string, boolean>>({});
   const [mobileView, setMobileView] = useState<'list' | 'chat'>('list');
   const [selectedSubTab, setSelectedSubTab] = useState<'all' | 'chats' | 'groups' | 'channels' | 'contacts'>('all');
   const [viewingContactProfile, setViewingContactProfile] = useState<any | null>(null);
@@ -99,6 +109,9 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   };
   
   const [rooms, setRooms] = useState<ChatRoom[]>([]);
+  const [stories, setStories] = useState<Story[]>([]);
+  const [activeStoryGroup, setActiveStoryGroup] = useState<MessengerStoryGroup | null>(null);
+  const [activeStoryIndex, setActiveStoryIndex] = useState(0);
 
   const [activeRoomId, setActiveRoomId] = useState<string>('');
   const [messages, setMessages] = useState<Record<string, ChatMessage[]>>({});
@@ -149,16 +162,81 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
   // UI Panels Modals Visibility
   const [showContactsModal, setShowContactsModal] = useState(false);
-  const [showContactInfo, setShowContactInfo] = useState(true);
+  const [showContactInfo, setShowContactInfo] = useState(false);
   const [showGroupCreator, setShowGroupCreator] = useState(false);
   const [showPollBuilder, setShowPollBuilder] = useState(false);
   const [showBroadcastComposer, setShowBroadcastComposer] = useState(false);
   const [showBlockedManager, setShowBlockedManager] = useState(false);
+  const [showMessengerMenu, setShowMessengerMenu] = useState(false);
   const [callPushEnabled, setCallPushEnabled] = useState(false);
   const [callPushBusy, setCallPushBusy] = useState(false);
 
   // Profiles Database
   const [profiles, setProfiles] = useState<any[]>([]);
+
+  useEffect(() => {
+    setOnlineUsers({ ...((window as any).__SOMLUUL_PRESENCE__ || {}) });
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadStories = async () => {
+      try {
+        const response = await axios.get<Story[]>('/api/stories');
+        if (!cancelled) {
+          setStories(Array.isArray(response.data) ? response.data.filter(story => story && story.id && story.mediaUrl) : []);
+        }
+      } catch (error) {
+        if (!cancelled) console.error('Error fetching Messenger stories:', error);
+      }
+    };
+
+    const refreshStories = () => {
+      if (document.visibilityState === 'visible') void loadStories();
+    };
+    void loadStories();
+    const refreshTimer = window.setInterval(refreshStories, 15000);
+    window.addEventListener('somluul:stories-changed', refreshStories);
+    return () => {
+      cancelled = true;
+      window.clearInterval(refreshTimer);
+      window.removeEventListener('somluul:stories-changed', refreshStories);
+    };
+  }, []);
+
+  const groupedStories = useMemo<MessengerStoryGroup[]>(() => {
+    const groups = new Map<string, MessengerStoryGroup>();
+    const chronologicalStories = [...stories].sort((a, b) =>
+      new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+    chronologicalStories.forEach(story => {
+      const authorId = story.authorId || story.userId;
+      const authorName = story.authorName || (language === 'so' ? 'Isticmaale' : 'SomLuul user');
+      const key = authorId || authorName.trim().toLowerCase();
+      const group = groups.get(key);
+      if (group) {
+        group.items.push(story);
+        group.hasUnread ||= Boolean(story.isUnread);
+      } else {
+        groups.set(key, {
+          authorId,
+          authorName,
+          authorAvatar: story.authorAvatar || null,
+          items: [story],
+          hasUnread: Boolean(story.isUnread)
+        });
+      }
+    });
+    return Array.from(groups.values());
+  }, [stories, language]);
+
+  useEffect(() => {
+    const story = activeStoryGroup?.items[activeStoryIndex];
+    if (!story?.id || !authToken) return;
+    axios.post(`/api/stories/${story.id}/view`, {}, {
+      headers: { Authorization: `Bearer ${authToken}` }
+    }).catch(error => console.error('Error recording Messenger story view:', error));
+  }, [activeStoryGroup, activeStoryIndex, authToken]);
 
   // WebRTC call state (real P2P — no fake auto-connect)
   const [activeCall, setActiveCall] = useState<{
@@ -947,6 +1025,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                 ...((window as any).__SOMLUUL_PRESENCE__ || {}),
                 [data.userId]: !!data.online,
               };
+              setOnlineUsers(prev => ({ ...prev, [data.userId]: !!data.online }));
             }
           } catch (_) {}
         },
@@ -977,8 +1056,6 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       } as any;
       return [notesRoom, ...prev];
     });
-    setActiveRoomId(prev => prev || notesId);
-    setMobileView('chat');
   };
 
   useEffect(() => {
@@ -1577,6 +1654,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       ]
     }));
     setActiveRoomId(newGroupId);
+    setMobileView('chat');
   };
 
   // Global search matching messages and attachments (Fulfills Module 9)
@@ -1629,6 +1707,15 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   });
   const activeRoom = rooms.find(r => r.id === activeRoomId);
   const activeRoomMessages = messages[activeRoomId] || [];
+  const activeRoomPeerId = activeRoom?.members?.find(memberId => memberId !== user?.id && memberId !== 'me') || activeRoom?.id;
+  const isActiveRoomOnline = Boolean(activeRoomPeerId && onlineUsers[activeRoomPeerId]);
+  const activeStory = activeStoryGroup?.items[activeStoryIndex] || null;
+  const currentUserName = `${user?.first_name || ''} ${user?.last_name || ''}`.trim().toLowerCase();
+  const ownStoryGroup = groupedStories.find(group =>
+    (group.authorId && group.authorId === user?.id) ||
+    (currentUserName && group.authorName.trim().toLowerCase() === currentUserName)
+  );
+  const otherStoryGroups = groupedStories.filter(group => group !== ownStoryGroup);
 
   const isCurrentRoomBlocked = blockedUserIds.includes(activeRoomId);
 
@@ -1647,107 +1734,57 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   return (
     <DeviceFrame language={language}>
       
-      <div id="messenger-wrapper" className="bg-white dark:bg-[var(--sl-bg-card)] rounded-2xl shadow-sm h-[calc(100vh-140px)] min-h-[460px] max-h-[720px] overflow-hidden grid grid-cols-1 md:grid-cols-3 lg:grid-cols-4 relative border border-gray-150 dark:border-gray-800/60 animate-fade-in">
+      <div id="messenger-wrapper" className="relative grid h-full min-h-0 grid-cols-1 grid-rows-1 overflow-hidden bg-black text-white shadow-sm md:grid-cols-3 md:grid-rows-1 md:rounded-2xl lg:grid-cols-4 md:border md:border-gray-200 dark:md:border-gray-800/60 animate-fade-in">
         
         {/* 1. SIDEBAR COLUMN (ROOMS, CHATS, AND DISCOVERY SECTORS) */}
-        <div className={`border-r border-gray-150 dark:border-gray-800/60 flex flex-col h-full bg-gray-50/50 dark:bg-[#121826] md:col-span-1 pt-3 ${mobileView === 'chat' ? 'hidden md:flex' : 'flex'}`}>
+        <div className={`flex h-full min-h-0 flex-col border-r border-white/10 bg-[#08090d] md:col-span-1 ${mobileView === 'chat' ? 'hidden md:flex' : 'flex'}`}>
           
-          {/* SomLuul App header */}
-          <div className="px-3.5 py-3 bg-white dark:bg-[var(--sl-bg-card)] flex justify-between items-center select-none border-b border-gray-100 dark:border-gray-850">
-            <div className="flex items-center gap-1.5">
+          {/* Messenger header */}
+          <div className="flex items-center justify-between border-b border-white/10 bg-[#08090d] px-4 py-3.5 select-none">
+            <div className="flex min-w-0 items-center gap-2">
               {onNavigateHome && (
                 <button
                   type="button"
                   onClick={onNavigateHome}
-                  className="p-1.5 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg text-gray-500 hover:text-indigo-600 dark:hover:text-indigo-400 transition-all cursor-pointer"
-                  title="Ka noqo / Back to Home"
+                  className="rounded-full p-1.5 text-gray-400 transition-colors hover:bg-white/10 hover:text-white"
+                  title={language === 'so' ? 'Ku noqo Hoyga' : 'Back to Home'}
                 >
-                  <ArrowLeft size={18} />
+                  <ArrowLeft size={19} />
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (onNavigateHome) onNavigateHome();
-                }}
-                className="text-lg font-black text-indigo-600 dark:text-indigo-500 tracking-tight font-sans flex items-center gap-2 hover:opacity-80 transition-opacity cursor-pointer text-left"
-                title="Aada Hoyga SomLuul / Go to Home Feed"
-              >
-                <AppLogo className="w-6 h-6 rounded-lg" />
-                <span>SomLuul</span>
-              </button>
+              <AppLogo className="h-7 w-7 rounded-lg" />
+              <span className="truncate text-lg font-bold tracking-tight text-white">Messenger</span>
             </div>
-            <div className="flex items-center gap-2.5 text-gray-500 dark:text-gray-400">
+            <div className="flex shrink-0 items-center gap-1 text-gray-400">
               <button
                 type="button"
-                onClick={toggleCallPush}
-                disabled={callPushBusy}
-                className={`p-1.5 rounded-lg hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all disabled:opacity-50 ${callPushEnabled ? 'text-emerald-600 dark:text-emerald-400' : ''}`}
-                title={callPushEnabled
-                  ? (language === 'so' ? 'Dami ogeysiiska wicitaanka' : 'Disable call notifications')
-                  : (language === 'so' ? 'Daar ogeysiiska wicitaanka' : 'Enable call notifications')}
-                aria-label={callPushEnabled ? 'Disable call notifications' : 'Enable call notifications'}
+                onClick={() => setShowContactsModal(true)}
+                className="rounded-full p-2 transition-colors hover:bg-white/10 hover:text-white"
+                title={language === 'so' ? 'Bilow fariin cusub' : 'New message'}
+                aria-label={language === 'so' ? 'Fariin cusub' : 'New message'}
               >
-                <BellRing size={17} />
+                <Edit2 size={17} />
               </button>
               <button 
-                onClick={() => setSelectedSubTab('contacts')} 
-                className={`p-1.5 rounded-lg hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all ${selectedSubTab === 'contacts' ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/20 dark:text-blue-450' : ''}`}
-                title="Daawo Lambarada / Contacts"
+                onClick={() => setShowMessengerMenu(prev => !prev)}
+                className="rounded-full p-2 transition-colors hover:bg-white/10 hover:text-white"
+                title={language === 'so' ? 'Ikhtiyaarro dheeraad ah' : 'More options'}
+                aria-label={language === 'so' ? 'Ikhtiyaarro dheeraad ah' : 'More options'}
               >
-                <Users size={17} />
-              </button>
-              <button 
-                onClick={() => setShowBroadcastComposer(true)}
-                className="p-1.5 hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all"
-                title="Broadcasting"
-              >
-                <Radio size={16} />
-              </button>
-              <button 
-                onClick={() => setShowGroupCreator(true)}
-                className="p-1.5 hover:text-indigo-600 dark:hover:text-indigo-500 cursor-pointer transition-all"
-                title="Create Group"
-              >
-                <Plus size={18} />
+                <MoreHorizontal size={19} />
               </button>
             </div>
           </div>
 
-          {/* Sub-tabs Slider Menu */}
-          <div className="px-4 py-2 bg-white dark:bg-[var(--sl-bg-card)] overflow-x-auto scrollbar-none flex gap-1.5 border-b border-gray-100 dark:border-gray-850">
-            {[
-              { id: 'all', label: language === 'so' ? 'Dhamaan' : 'All' },
-              { id: 'chats', label: language === 'so' ? 'Kala hadal' : 'Chats' },
-              { id: 'groups', label: language === 'so' ? 'Kooxaha' : 'Groups' },
-              { id: 'channels', label: language === 'so' ? 'Kanaalada' : 'Channels' },
-              { id: 'contacts', label: language === 'so' ? 'Lambarada' : 'Contacts' }
-            ].map(tab => {
-              const isActive = selectedSubTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => setSelectedSubTab(tab.id as any)}
-                  className={`px-3 py-1.5 text-[11px] font-extrabold rounded-full transition-all shrink-0 cursor-pointer ${
-                    isActive 
-                      ? 'bg-[var(--somluul-primary)] text-white shadow-xs' 
-                      : 'bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 text-gray-600 dark:text-gray-300'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Search globally / locally */}
-          <div className="p-3 bg-white dark:bg-[var(--sl-bg-card)] space-y-2 border-b border-gray-100 dark:border-gray-850">
+          {/* Search */}
+          <div className="space-y-2 border-b border-white/10 bg-[#08090d] p-3">
             <div className="relative">
-              <Search className="absolute left-3 top-2.5 text-gray-400" size={14} />
+              <Search className="absolute left-3 top-2.5 text-gray-400" size={15} />
               <input
                 type="text"
-                placeholder={selectedSubTab === 'contacts' ? (language === 'so' ? 'Raadi lambar ama magac...' : 'Search contacts...') : t('search_chats')}
-                className="w-full pl-8.5 pr-3 py-2 bg-gray-50 dark:bg-[var(--sl-bg-muted)] border border-gray-150 dark:border-gray-700/60 rounded-xl text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:border-indigo-500/50"
+                placeholder={language === 'so' ? 'Raadi' : 'Search'}
+                aria-label={language === 'so' ? 'Raadi fariimaha' : 'Search messages'}
+                className="w-full rounded-full border border-white/5 bg-[#202127] py-2.5 pl-9 pr-3 text-xs text-white placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -1755,42 +1792,75 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
             {/* Global Search Results dropdown if matching (Module 9) */}
             {searchQuery.trim() !== '' && selectedSubTab !== 'contacts' && globalSearchResults.length > 0 && (
-              <div className="bg-white dark:bg-[#1e2738] border border-gray-200 dark:border-gray-800 rounded-xl p-2.5 space-y-2 shadow-lg max-h-36 overflow-y-auto">
-                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-widest block">Global Search Matches:</span>
+              <div className="absolute left-0 right-0 top-full z-20 max-h-48 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-[#17181d] p-2.5 shadow-xl">
+                <span className="block text-[9px] font-bold uppercase tracking-widest text-gray-400">
+                  {language === 'so' ? 'Natiijooyinka raadinta' : 'Search results'}
+                </span>
                 {globalSearchResults.map((res, i) => (
                   <div 
                     key={i} 
-                    onClick={() => { setActiveRoomId(res.roomId); setSearchQuery(''); }}
-                    className="p-1.5 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg cursor-pointer text-[10px]"
+                    onClick={() => { setActiveRoomId(res.roomId); setMobileView('chat'); setSearchQuery(''); }}
+                    className="cursor-pointer rounded-lg p-2 text-[10px] hover:bg-white/10"
                   >
-                    <span className="font-bold text-gray-950 dark:text-white block truncate">{res.title}</span>
-                    <span className="text-indigo-500 font-medium block truncate mt-0.5">{res.subtitle}</span>
+                    <span className="block truncate font-bold text-white">{res.title}</span>
+                    <span className="mt-0.5 block truncate font-medium text-blue-400">{res.subtitle}</span>
                   </div>
                 ))}
               </div>
             )}
           </div>
 
-          {/* PRIVACY CONTROLS SHORTCUT */}
-          <div className="px-4 py-2.5 bg-gray-50/50 dark:bg-gray-900/10 border-b border-gray-150 dark:border-gray-800/60 flex items-center justify-between text-[10px]">
-            <span className="text-gray-400 font-bold uppercase font-mono">My Presence</span>
-            <div className="flex gap-2">
-              <label className="flex items-center gap-1 cursor-pointer select-none">
-                <input 
-                  type="checkbox" 
-                  checked={privacySettings.hideOnline} 
-                  onChange={(e) => setPrivacySettings({ ...privacySettings, hideOnline: e.target.checked })} 
-                  className="rounded dark:bg-gray-800 border-gray-300"
-                />
-                <span className="text-gray-500 dark:text-gray-450">Hide Online</span>
-              </label>
+          {/* Active status cards come from the same server stories feed as Home. */}
+          {selectedSubTab === 'all' && searchQuery.trim() === '' && (
+            <div className="border-b border-white/10 px-3 pb-3 pt-2">
+              <div className="mb-2 flex items-center justify-between px-1 text-[10px] font-semibold text-gray-400">
+                <span>{language === 'so' ? 'Status-yada' : 'Stories'}</span>
+                <span>{groupedStories.length}</span>
+              </div>
+              <div className="flex gap-3 overflow-x-auto scrollbar-none">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (ownStoryGroup) {
+                      setActiveStoryGroup(ownStoryGroup);
+                      setActiveStoryIndex(0);
+                    } else {
+                      onNavigateHome?.();
+                    }
+                  }}
+                  className="flex w-14 shrink-0 flex-col items-center gap-1 text-[9px] text-gray-300"
+                  aria-label={ownStoryGroup
+                    ? (language === 'so' ? 'Daawo status-kaaga' : 'View your status')
+                    : (language === 'so' ? 'Ku dar status' : 'Add status')}
+                >
+                  <span className={`relative flex h-12 w-12 items-center justify-center rounded-full border-2 bg-[#202127] p-0.5 ${ownStoryGroup?.hasUnread ? 'border-blue-500' : 'border-gray-600'}`}>
+                    {renderAvatar(user?.avatar, currentUserName || user?.first_name || 'Me', 'h-full w-full')}
+                    {!ownStoryGroup && <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#08090d] bg-blue-500 text-white"><Plus size={12} /></span>}
+                  </span>
+                  <span className="w-full truncate text-center">{language === 'so' ? 'Status-kayga' : 'Your status'}</span>
+                </button>
+                {otherStoryGroups.map(group => (
+                  <button
+                    type="button"
+                    key={`story-${group.authorId || group.authorName}`}
+                    onClick={() => { setActiveStoryGroup(group); setActiveStoryIndex(0); }}
+                    className="flex w-14 shrink-0 flex-col items-center gap-1 text-[9px] text-gray-300"
+                    aria-label={`${language === 'so' ? 'Daawo status-ka' : 'View status'} ${group.authorName}`}
+                  >
+                    <span className={`rounded-full border-2 p-0.5 ${group.hasUnread ? 'border-blue-500' : 'border-gray-600'}`}>
+                      {renderAvatar(group.authorAvatar, group.authorName, 'h-10 w-10')}
+                    </span>
+                    <span className="w-full truncate text-center">{group.authorName}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* ROOMS AND CONTACTS LISTING STREAM */}
-          <div className="grow overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800/40 scrollbar-thin">
+          <div className="min-h-0 flex-1 overflow-y-auto divide-y divide-white/5 scrollbar-thin pb-20">
             {selectedSubTab === 'contacts' ? (
-              <div className="p-3.5 space-y-3">
+              <div className="space-y-3 p-3.5">
                 <div className="flex items-center justify-between text-[10px] font-extrabold text-gray-400 uppercase tracking-widest pb-1">
                   <span>{language === 'so' ? 'Lambarrada ku jira taleefankaaga' : 'Your Phonebook Contacts'}</span>
                   <span className="bg-indigo-100 text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-400 px-2 py-0.5 rounded-full">
@@ -1805,13 +1875,13 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                       c.phone.includes(searchQuery)
                     )
                     .map((contact, idx) => (
-                      <div key={idx} className="flex items-center justify-between gap-2.5 p-2 hover:bg-gray-100/40 dark:hover:bg-gray-800/20 rounded-xl transition-all">
+                      <div key={idx} className="flex items-center justify-between gap-2.5 rounded-xl p-2 transition-all hover:bg-white/5">
                         <div className="flex gap-2.5 items-center min-w-0">
                           {renderAvatar(contact.room?.avatar, contact.name, "w-9 h-9")}
                           
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-bold text-gray-900 dark:text-white truncate">
+                              <span className="truncate text-xs font-bold text-white">
                                 {contact.name}
                               </span>
                               {contact.registered && (
@@ -1820,7 +1890,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                                 </span>
                               )}
                             </div>
-                            <span className="text-[10px] text-gray-400 dark:text-gray-450 font-mono block mt-0.5">
+                            <span className="mt-0.5 block font-mono text-[10px] text-gray-400">
                               {contact.phone}
                             </span>
                           </div>
@@ -1872,30 +1942,39 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             ) : (
               filteredRooms.map(r => {
                 const isBlocked = blockedUserIds.includes(r.id);
+                const roomPeerId = r.members?.find(memberId => memberId !== user?.id && memberId !== 'me') || r.id;
+                const isOnline = Boolean(onlineUsers[roomPeerId]);
                 return (
                   <div
                     key={r.id}
                     onClick={() => { setActiveRoomId(r.id); setMobileView('chat'); }}
-                    className={`flex items-center gap-3 p-3.5 cursor-pointer transition-all ${r.id === activeRoomId ? 'bg-indigo-50/50 dark:bg-indigo-950/20 border-l-4 border-indigo-500' : 'hover:bg-gray-100/50 dark:hover:bg-gray-800/30'}`}
+                    className={`flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors ${r.id === activeRoomId ? 'bg-white/10' : 'hover:bg-white/5'}`}
                   >
                     <div className="relative shrink-0">
-                      {renderAvatar(r.avatar, r.name, "w-10 h-10")}
-                      {!isBlocked && !privacySettings.hideOnline && (
-                        <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-500 border-2 border-white dark:border-[#141b2d]" />
+                      {renderAvatar(r.avatar, r.name, "h-12 w-12")}
+                      {!isBlocked && isOnline && !privacySettings.hideOnline && (
+                        <span className="absolute bottom-0 right-0 h-3 w-3 rounded-full border-2 border-[#08090d] bg-green-500" />
                       )}
                     </div>
                     
-                    <div className="grow min-w-0">
-                      <div className="flex justify-between items-center">
-                        <span className={`text-xs font-semibold truncate ${r.isSecret ? 'text-green-600 dark:text-green-400 flex items-center gap-1' : 'text-gray-900 dark:text-white'}`}>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`truncate text-[13px] font-semibold ${r.isSecret ? 'flex items-center gap-1 text-green-400' : 'text-white'}`}>
                           {r.isSecret && <Shield size={11} />}
                           {r.name}
                         </span>
-                        <span className="text-[9px] text-gray-400 shrink-0">{r.lastMessageTime}</span>
+                        <span className="shrink-0 text-[10px] text-gray-500">{r.lastMessageTime}</span>
                       </div>
-                      <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate mt-0.5">
+                      <div className="mt-1 flex items-center justify-between gap-2">
+                        <p className={`truncate text-[11px] ${r.unreadCount > 0 ? 'font-semibold text-gray-200' : 'text-gray-400'}`}>
                         {isBlocked ? '🚫 Content Blocked' : r.lastMessage}
-                      </p>
+                        </p>
+                        {r.unreadCount > 0 && (
+                          <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-blue-500 px-1 text-[9px] font-bold text-white">
+                            {r.unreadCount > 99 ? '99+' : r.unreadCount}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1903,50 +1982,98 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             )}
           </div>
 
-          {/* VERIFY PHONE CORNER LINK */}
-          <div className="p-3 bg-gray-100/60 dark:bg-gray-900/40 border-t border-gray-150 dark:border-gray-850 flex justify-between items-center">
-            <span className="text-[9px] font-extrabold text-gray-400 uppercase tracking-widest">Verification Status</span>
-            <button
-              onClick={() => setOtpVerificationState({ phone: user.phone || '', step: 'input' })}
-              className={`text-[9px] font-bold px-2 py-0.8 rounded-md transition-all ${otpVerificationState.step === 'verified' ? 'bg-green-100 text-green-700 dark:bg-green-950/20 dark:text-green-400' : 'bg-amber-100 text-amber-700 dark:bg-amber-950/20 dark:text-amber-400'}`}
-            >
-              {otpVerificationState.step === 'verified' ? '✓ OTP Verified' : 'Unverified • OTP Sync'}
-            </button>
-          </div>
-
         </div>
 
+        {showMessengerMenu && (
+          <div className="absolute bottom-16 right-3 z-30 w-64 rounded-2xl border border-white/10 bg-[#18191d] p-2 shadow-2xl md:bottom-auto md:right-4 md:top-16">
+            <button type="button" onClick={() => { setSelectedSubTab('groups'); setMobileView('list'); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Kooxaha' : 'Groups'}
+            </button>
+            <button type="button" onClick={() => { setSelectedSubTab('channels'); setMobileView('list'); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Kanaalada' : 'Channels'}
+            </button>
+            <button type="button" onClick={() => { setShowGroupCreator(true); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Samee koox cusub' : 'Create group'}
+            </button>
+            <button type="button" onClick={() => { setShowBroadcastComposer(true); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Fariin kooxeed' : 'Broadcast message'}
+            </button>
+            <button type="button" onClick={() => { setShowBlockedManager(true); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Dadka la xanibay' : 'Blocked people'}
+            </button>
+            <button type="button" onClick={toggleCallPush} disabled={callPushBusy} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10 disabled:opacity-50">
+              {callPushEnabled
+                ? (language === 'so' ? 'Demi ogeysiisyada wicitaanka' : 'Disable call notifications')
+                : (language === 'so' ? 'Daar ogeysiisyada wicitaanka' : 'Enable call notifications')}
+            </button>
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-xs text-gray-200 hover:bg-white/10">
+              {language === 'so' ? 'Qari xaaladda online-ka' : 'Hide online status'}
+              <input type="checkbox" checked={privacySettings.hideOnline} onChange={(e) => setPrivacySettings({ ...privacySettings, hideOnline: e.target.checked })} className="rounded border-gray-600 bg-gray-800" />
+            </label>
+            <button type="button" onClick={() => { setOtpVerificationState({ phone: user.phone || '', step: 'input' }); setShowMessengerMenu(false); }} className="w-full rounded-xl px-3 py-2.5 text-left text-xs text-gray-200 hover:bg-white/10">
+              {otpVerificationState.step === 'verified' ? (language === 'so' ? 'Telefoonka waa la xaqiijiyey' : 'Phone verified') : (language === 'so' ? 'Xaqiiji telefoonka' : 'Verify phone')}
+            </button>
+          </div>
+        )}
+
+        {mobileView === 'list' && (
+          <nav className="absolute inset-x-0 bottom-0 z-20 border-t border-white/10 bg-[#08090d]/95 px-2 pb-[max(env(safe-area-inset-bottom),8px)] pt-1.5 backdrop-blur-xl md:hidden" aria-label={language === 'so' ? 'Qaybaha Messenger' : 'Messenger navigation'}>
+            <div className="mx-auto flex h-12 max-w-lg items-center justify-around">
+              <button type="button" onClick={() => { setSelectedSubTab('all'); setShowMessengerMenu(false); }} className={`flex min-w-16 flex-col items-center gap-0.5 text-[9px] ${selectedSubTab === 'all' || selectedSubTab === 'chats' ? 'text-blue-400' : 'text-gray-400'}`} aria-label={language === 'so' ? 'Sheekooyinka' : 'Chats'}>
+                <MessageSquare size={19} />
+                <span>{language === 'so' ? 'Sheekooyin' : 'Chats'}</span>
+              </button>
+              <button type="button" onClick={() => { setShowContactsModal(true); setShowMessengerMenu(false); }} className="flex min-w-16 flex-col items-center gap-0.5 text-[9px] text-gray-400 hover:text-blue-400" aria-label={language === 'so' ? 'Dad' : 'People'}>
+                <Users size={19} />
+                <span>{language === 'so' ? 'Dad' : 'People'}</span>
+              </button>
+              <button type="button" onClick={() => { setShowMessengerMenu(false); onNavigateNotifications?.(); }} className="flex min-w-16 flex-col items-center gap-0.5 text-[9px] text-gray-400 hover:text-blue-400" aria-label={language === 'so' ? 'Ogeysiisyo' : 'Notifications'}>
+                <BellRing size={19} />
+                <span>{language === 'so' ? 'Ogeysiisyo' : 'Notifications'}</span>
+              </button>
+              <button type="button" onClick={() => setShowMessengerMenu(prev => !prev)} className={`flex min-w-16 flex-col items-center gap-0.5 text-[9px] ${showMessengerMenu ? 'text-blue-400' : 'text-gray-400'}`} aria-label={language === 'so' ? 'Wax badan' : 'More'}>
+                <MoreHorizontal size={19} />
+                <span>{language === 'so' ? 'Wax badan' : 'More'}</span>
+              </button>
+            </div>
+          </nav>
+        )}
+
         {/* 2. CHAT STREAM PANEL (CONVERSATIONS FEED) */}
-        <div className={`flex flex-col h-full overflow-hidden min-h-0 bg-white dark:bg-[var(--sl-bg-card)] ${showContactInfo ? 'md:col-span-2 lg:col-span-2' : 'md:col-span-2 lg:col-span-3'} ${mobileView === 'list' ? 'hidden md:flex' : 'flex'}`}>
+        <div className={`flex h-full min-h-0 flex-col overflow-hidden bg-[#050505] md:col-span-2 dark:bg-[#050505] ${showContactInfo ? 'lg:col-span-2' : 'lg:col-span-3'} ${mobileView === 'list' ? 'hidden md:flex' : 'flex'}`}>
           
           {activeRoom ? (
             <>
               {/* Active room headers */}
-              <div className="p-3 border-b border-gray-100 dark:border-gray-800/60 flex justify-between items-center bg-gray-50/20 dark:bg-gray-900/10 shrink-0">
+              <div className="flex shrink-0 items-center justify-between border-b border-white/10 bg-[#08090d] px-3 py-2.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setMobileView('list')}
-                    className="md:hidden p-1.5 hover:bg-gray-150 dark:hover:bg-gray-800 rounded-xl text-gray-500 hover:text-gray-900 dark:hover:text-white transition-all shrink-0"
-                    title="Back to chat list"
+                    className="md:hidden shrink-0 rounded-full p-2 text-blue-400 transition-colors hover:bg-white/10"
+                    title={language === 'so' ? 'Ku noqo sheekooyinka' : 'Back to chats'}
                   >
-                    <ArrowLeft size={16} />
+                    <ArrowLeft size={19} />
                   </button>
                   <div 
                     onClick={() => setShowContactInfo(true)}
-                    className="flex items-center gap-2.5 min-w-0 cursor-pointer hover:opacity-80"
+                    className="flex min-w-0 cursor-pointer items-center gap-2.5 hover:opacity-80"
                   >
-                    {renderAvatar(activeRoom.avatar, activeRoom.name, "w-9 h-9")}
+                    {renderAvatar(activeRoom.avatar, activeRoom.name, "h-10 w-10")}
                     <div className="min-w-0">
-                      <h4 className="text-xs font-bold text-gray-900 dark:text-white truncate flex items-center gap-1.5">
+                      <h4 className="flex items-center gap-1.5 truncate text-xs font-bold text-white">
                         {activeRoom.name}
                         {isCurrentRoomBlocked && (
                           <span className="text-[8px] bg-red-500/10 text-red-600 dark:text-red-400 font-extrabold px-1.5 py-0.2 rounded uppercase">BLOCKED</span>
                         )}
                       </h4>
-                      <div className="text-[9px] text-gray-400 flex items-center gap-1">
-                        <span className={`w-1.5 h-1.5 rounded-full ${isCurrentRoomBlocked ? 'bg-gray-400' : 'bg-green-500'}`}></span>
-                        <span>{isCurrentRoomBlocked ? 'Blocked' : 'Online / Verified Line'}</span>
+                      <div className="flex items-center gap-1.5 text-[10px] text-gray-400">
+                        <span className={`h-1.5 w-1.5 rounded-full ${isCurrentRoomBlocked ? 'bg-gray-500' : isActiveRoomOnline ? 'bg-green-500' : 'bg-gray-600'}`} />
+                        <span>{isCurrentRoomBlocked
+                          ? (language === 'so' ? 'Waa la xanibay' : 'Blocked')
+                          : isActiveRoomOnline
+                            ? (language === 'so' ? 'Hadda online' : 'Active now')
+                            : (language === 'so' ? 'Aan online ahayn' : 'Offline')}</span>
                       </div>
                     </div>
                   </div>
@@ -1956,24 +2083,24 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                 <div className="flex items-center gap-1">
                   <button
                     onClick={() => handleStartCall('voice')}
-                    className="p-2 text-gray-500 hover:text-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl transition-all cursor-pointer"
-                    title="Wacitaanka Codka / Voice Call"
+                    className="rounded-full p-2 text-blue-400 transition-colors hover:bg-white/10 hover:text-blue-300"
+                    title={language === 'so' ? 'Wicitaan cod' : 'Voice call'}
                   >
                     <Phone size={15} />
                   </button>
 
                   <button
                     onClick={() => handleStartCall('video')}
-                    className="p-2 text-gray-500 hover:text-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl transition-all cursor-pointer"
-                    title="Wacitaanka Muuqaalka / Video Call"
+                    className="rounded-full p-2 text-blue-400 transition-colors hover:bg-white/10 hover:text-blue-300"
+                    title={language === 'so' ? 'Wicitaan muuqaal' : 'Video call'}
                   >
                     <Video size={15} />
                   </button>
 
                   <button
                     onClick={() => setShowContactInfo(!showContactInfo)}
-                    className={`p-2 rounded-xl transition-all ${showContactInfo ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400' : 'text-gray-500 hover:text-indigo-500 hover:bg-gray-50 dark:hover:bg-gray-800'}`}
-                    title="Xogta Qofka / Contact Info"
+                    className={`rounded-full p-2 transition-colors ${showContactInfo ? 'bg-blue-500/20 text-blue-400' : 'text-blue-400 hover:bg-white/10'}`}
+                    title={language === 'so' ? 'Xogta qofka' : 'Contact info'}
                   >
                     <Info size={15} />
                   </button>
@@ -1986,8 +2113,8 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                       setShowContactInfo(false);
                       setMobileView('list');
                     }}
-                    className="p-2 text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-all cursor-pointer ml-1"
-                    title="Xidh Sheekada / Close Chat (X)"
+                    className="ml-1 hidden rounded-full p-2 text-gray-400 transition-colors hover:bg-white/10 hover:text-white md:block"
+                    title={language === 'so' ? 'Xidh sheekada' : 'Close chat'}
                   >
                     <X size={17} />
                   </button>
@@ -1995,7 +2122,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
               </div>
 
               {/* CHATS STREAM CONTAINER */}
-              <div ref={chatContainerRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-4 bg-gray-50/20 dark:bg-[var(--sl-bg)]/15">
+              <div ref={chatContainerRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-black p-4">
                 {activeRoomMessages.map((m, idx) => {
                   const isMe = m.senderId === 'me' || m.senderId === user?.id;
                   const isStarred = starredMessageIds.includes(m.id);
@@ -2004,14 +2131,14 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                   return (
                     <div key={m.id || idx} className={`flex ${isMe ? 'justify-end' : 'justify-start'} group relative`}>
                       
-                      <div className={`max-w-[75%] flex flex-col ${isMe ? 'items-end' : 'items-start'} relative`}>
+                      <div className={`relative flex max-w-[88%] flex-col sm:max-w-[75%] ${isMe ? 'items-end' : 'items-start'}`}>
                         {/* Pinned Marker */}
                         {isPinned && (
                           <span className="text-[8px] text-indigo-500 font-extrabold flex items-center gap-1 mb-1 uppercase tracking-widest"><Pin size={8} /> Pinned Message</span>
                         )}
 
                         {/* Speech Bubble */}
-                        <div className={`p-3 rounded-2xl text-xs leading-relaxed shadow-xs relative ${isMe ? 'bg-[var(--somluul-primary)] text-white rounded-br-none' : 'bg-gray-150 dark:bg-[var(--sl-bg-muted)] text-gray-900 dark:text-gray-200 rounded-bl-none'}`}>
+                        <div className={`relative rounded-2xl p-3 text-xs leading-relaxed shadow-xs ${isMe ? 'rounded-br-sm bg-[#0866ff] text-white' : 'rounded-bl-sm bg-[#202127] text-gray-100'}`}>
                           
                           {/* File sharing attachment template with realistic download/preview features (Module 6) */}
                           {m.type === 'file' && (
@@ -2042,7 +2169,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                               <img
                                 src={m.mediaUrl || '/somluul_logo.png'}
                                 alt="Sawir"
-                                className="rounded-xl max-h-60 max-w-full object-cover border border-white/20 shadow-xs cursor-pointer hover:opacity-95 transition-opacity"
+                                className="max-h-80 max-w-full cursor-pointer rounded-xl border border-white/20 bg-black object-contain shadow-xs transition-opacity hover:opacity-95"
                                 referrerPolicy="no-referrer"
                                 onClick={() => {
                                   if (m.mediaUrl) window.open(m.mediaUrl, '_blank');
@@ -2148,7 +2275,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
               </div>
 
               {/* INPUT BOX CONTROL FOOTERS — always visible (shrink-0) */}
-              <div className="p-3 border-t border-gray-100 dark:border-gray-800/60 bg-white dark:bg-[var(--sl-bg-card)] shrink-0 z-10">
+              <div className="z-10 shrink-0 border-t border-white/10 bg-[#08090d] p-3">
                 
                 {/* Replying context bar if active */}
                 {replyingToMessage && (
@@ -2280,12 +2407,12 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                 {/* Core Message Dispatcher Form */}
                 <form 
                   onSubmit={(e) => { e.preventDefault(); handleSendMessage(); }} 
-                  className="flex gap-1.5 items-center"
+                  className="flex items-center gap-1.5"
                 >
                   {/* Photo Upload quick button */}
                   {!audioRecorder.isRecording && !isRecording && (
                     <label 
-                      className="p-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 rounded-full text-gray-500 hover:text-indigo-500 shrink-0 transition-all cursor-pointer" 
+                      className="shrink-0 cursor-pointer rounded-full p-2.5 text-blue-400 transition-colors hover:bg-white/10"
                       title="Soo gudbi Sawir / Send Image (📷)"
                     >
                       <ImageIcon size={15} />
@@ -2346,7 +2473,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                         type="text"
                         disabled={isCurrentRoomBlocked}
                         placeholder={isCurrentRoomBlocked ? 'You have blocked this contact. Unblock to message.' : (activeRoom.isSecret ? t('secret_chat') : 'Qor farriin... (Type message)')}
-                        className="grow bg-gray-50 dark:bg-[var(--sl-bg-muted)] border border-gray-150 dark:border-gray-700 rounded-full px-4 py-2 text-xs text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 min-w-0"
+                        className="min-w-0 grow rounded-full border border-white/5 bg-[#202127] px-4 py-2.5 text-xs text-white placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
                         value={inputText}
                         onChange={(e) => {
                           setInputText(e.target.value);
@@ -2368,7 +2495,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                         type="button"
                         disabled={isCurrentRoomBlocked}
                         onClick={handleStartRecordingVoice}
-                        className="p-2.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-700 rounded-full text-gray-500 hover:text-red-500 shrink-0 transition-all cursor-pointer"
+                        className="shrink-0 cursor-pointer rounded-full p-2.5 text-gray-300 transition-colors hover:bg-white/10 hover:text-red-400"
                         title="Duub cod (Record voice note 🎤)"
                       >
                         <Mic size={15} />
@@ -2379,7 +2506,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                   <button
                     type="submit"
                     disabled={isCurrentRoomBlocked || (!inputText.trim() && !isRecording)}
-                    className="p-2.5 bg-[var(--somluul-primary)] hover:brightness-110 text-white rounded-full transition-all shrink-0 cursor-pointer disabled:opacity-50"
+                    className="shrink-0 cursor-pointer rounded-full bg-[#0866ff] p-2.5 text-white transition-colors hover:bg-blue-500 disabled:opacity-50"
                     title="Dir farriinta / Send message (➔)"
                   >
                     <Send size={15} />
@@ -2389,44 +2516,30 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
               </div>
             </>
           ) : (
-            <div className="grow flex flex-col items-center justify-center text-center p-6 bg-gray-50/20 dark:bg-[var(--sl-bg)]/10 relative gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileView('list');
-                  setShowContactInfo(false);
-                }}
-                className="md:hidden absolute top-4 left-4 p-2 bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 rounded-xl hover:bg-gray-200 cursor-pointer flex items-center gap-1 text-xs font-bold"
-                title="Ka noqo / Back to list"
-              >
-                <ArrowLeft size={16} />
-                <span>Liiska</span>
-              </button>
-              <MessageSquare className="text-gray-300 dark:text-gray-700 mb-1" size={48} />
-              <h4 className="text-sm font-bold text-gray-900 dark:text-white">Chats & Rooms</h4>
-              <p className="text-xs text-gray-400 mt-1 max-w-sm leading-relaxed">
-                Weli ma dooran sheeko. Dooro qof liiska bidix, ama bilow chat cusub si aad u aragto
-                sanduuqa qoraalka, sawirada, codka iyo stickers-ka.
+            <div className="relative flex grow flex-col items-center justify-center gap-3 bg-black p-6 text-center">
+              <MessageSquare className="mb-1 text-gray-600" size={48} />
+              <h4 className="text-sm font-bold text-white">{language === 'so' ? 'Sheeko dooro' : 'Choose a conversation'}</h4>
+              <p className="mt-1 max-w-sm text-xs leading-relaxed text-gray-400">
+                {language === 'so'
+                  ? 'Dooro qof liiska si aad u aragto fariimahaaga.'
+                  : 'Select a conversation from the list to see your messages.'}
               </p>
               <div className="flex flex-wrap gap-2 justify-center mt-2">
                 <button
                   type="button"
-                  onClick={() => { setSelectedSubTab('contacts'); setMobileView('list'); }}
-                  className="px-4 py-2 bg-[var(--somluul-primary)] hover:brightness-110 text-white rounded-xl text-xs font-bold cursor-pointer"
+                  onClick={() => setShowContactsModal(true)}
+                  className="cursor-pointer rounded-xl bg-[#0866ff] px-4 py-2 text-xs font-bold text-white hover:bg-blue-500"
                 >
-                  Bilow Chat (Contacts)
+                  {language === 'so' ? 'Bilow sheeko' : 'Start a chat'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setShowGroupCreator(true)}
-                  className="px-4 py-2 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 text-gray-800 dark:text-gray-200 rounded-xl text-xs font-bold cursor-pointer"
+                  className="cursor-pointer rounded-xl bg-[#202127] px-4 py-2 text-xs font-bold text-gray-200 hover:bg-white/15"
                 >
-                  Samee Group
+                  {language === 'so' ? 'Samee koox' : 'Create group'}
                 </button>
               </div>
-              <p className="text-[10px] text-gray-400 max-w-xs mt-2">
-                Marka aad qof doorato: hoose waxaa ka muuqan doona qoraal + 📎 + 🎤 + emoji.
-              </p>
             </div>
           )}
 
@@ -2434,7 +2547,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
         {/* 3. USER PROFILE SETTINGS SIDEBAR DETAIL PANELS */}
         {showContactInfo && activeRoom && (
-          <div className={`border-l border-gray-150 dark:border-gray-800/60 flex flex-col h-full bg-gray-50/50 dark:bg-[#111624] md:col-span-1 ${mobileView !== 'chat' || !showContactInfo ? 'hidden md:flex' : 'flex'}`}>
+          <div className={`flex h-full flex-col border-l border-white/10 bg-[#111217] md:relative md:col-span-1 ${!showContactInfo ? 'hidden' : mobileView !== 'chat' ? 'hidden md:flex' : 'fixed inset-y-0 right-0 z-30 w-[min(20rem,85vw)] shadow-2xl md:w-auto md:shadow-none'}`}>
             <UserProfileSidebar
               room={activeRoom}
               onClose={() => setShowContactInfo(false)}
@@ -2499,6 +2612,65 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
       {/* --- INTEGRATED MODALS SYSTEM MANAGER --- */}
 
+      {activeStoryGroup && activeStory && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black">
+          <div className="relative flex h-[100dvh] w-full max-w-lg flex-col overflow-hidden bg-black md:h-[min(90dvh,900px)] md:rounded-2xl">
+            <div className="absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/80 to-transparent px-3 pb-8 pt-3">
+              <div className="mb-3 flex gap-1">
+                {activeStoryGroup.items.map((item, index) => (
+                  <span key={item.id} className="h-0.5 flex-1 overflow-hidden rounded-full bg-white/35">
+                    <span
+                      className="block h-full bg-white"
+                      style={{ width: index < activeStoryIndex ? '100%' : index === activeStoryIndex ? '45%' : '0%' }}
+                    />
+                  </span>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  {renderAvatar(activeStoryGroup.authorAvatar, activeStoryGroup.authorName, 'h-9 w-9')}
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-white">{activeStoryGroup.authorName}</p>
+                    <p className="text-[10px] text-white/70">
+                      {activeStory?.created_at ? new Date(activeStory.created_at).toLocaleString(language === 'so' ? 'so-SO' : 'en-US') : ''}
+                    </p>
+                  </div>
+                </div>
+                <button type="button" onClick={() => setActiveStoryGroup(null)} className="rounded-full p-2 text-white hover:bg-white/15" aria-label={language === 'so' ? 'Xidh status-ka' : 'Close status'}>
+                  <X size={20} />
+                </button>
+              </div>
+            </div>
+            {activeStory.mediaType === 'video' ? (
+              <video
+                key={activeStory.id}
+                src={activeStory.mediaUrl}
+                autoPlay
+                playsInline
+                controls
+                className="h-full w-full bg-black object-contain"
+                onEnded={() => {
+                  if (activeStoryIndex < activeStoryGroup.items.length - 1) setActiveStoryIndex(index => index + 1);
+                  else setActiveStoryGroup(null);
+                }}
+              />
+            ) : (
+              <img src={activeStory.mediaUrl} alt={activeStoryGroup.authorName} className="h-full w-full bg-black object-contain" />
+            )}
+            {activeStoryIndex > 0 && (
+              <button type="button" onClick={() => setActiveStoryIndex(index => index - 1)} className="absolute inset-y-1/3 left-2 z-20 rounded-full bg-black/40 p-2 text-white hover:bg-black/70" aria-label={language === 'so' ? 'Status-kii hore' : 'Previous status'}>
+                <ChevronLeft size={22} />
+              </button>
+            )}
+            {activeStoryIndex < activeStoryGroup.items.length - 1 && (
+              <button type="button" onClick={() => setActiveStoryIndex(index => index + 1)} className="absolute inset-y-1/3 right-2 z-20 rounded-full bg-black/40 p-2 text-white hover:bg-black/70" aria-label={language === 'so' ? 'Status-ka xiga' : 'Next status'}>
+                <ChevronRight size={22} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* 1. Phone Contacts Sync Modal */}
       <ContactsSyncModal
         isOpen={showContactsModal}
@@ -2526,6 +2698,8 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
             setRooms(prev => [newRoom, ...prev]);
             setActiveRoomId(profile.id);
           }
+          setShowContactsModal(false);
+          setMobileView('chat');
         }}
         language={language}
       />

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import axios from 'axios';
-import { Users, Plus, LogOut, LogIn, Lock, Globe, EyeOff, ArrowLeft, Heart, Send, Image as ImageIcon, X } from 'lucide-react';
+import { Users, Plus, LogOut, LogIn, Lock, Globe, EyeOff, ArrowLeft, ThumbsUp, Send, Image as ImageIcon, X, Search, Pin, ChevronRight } from 'lucide-react';
 import { assertCleanFile, assertCleanContent } from '../lib/contentSafety';
 import { useLanguage } from './LanguageContext';
 import { VideoPlayer } from './VideoPlayer';
@@ -14,6 +14,7 @@ interface Props {
 export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast }) => {
   const { language } = useLanguage();
   const [groups, setGroups] = useState<any[]>([]);
+  const [recommendedPosts, setRecommendedPosts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -35,6 +36,10 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
   const [editDescription, setEditDescription] = useState('');
   const [editRules, setEditRules] = useState('');
   const [savingGroup, setSavingGroup] = useState(false);
+  const [activeView, setActiveView] = useState<'for-you' | 'your-groups' | 'your-activity' | 'discover'>('for-you');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [showCreateForm, setShowCreateForm] = useState(false);
 
   const load = async () => {
     if (!authToken) return;
@@ -43,9 +48,32 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
       const res = await axios.get('/api/groups', {
         headers: { Authorization: `Bearer ${authToken}` }
       });
-      setGroups(Array.isArray(res.data) ? res.data : []);
+      const loadedGroups = Array.isArray(res.data) ? res.data : [];
+      setGroups(loadedGroups);
+      const publicGroups = loadedGroups.filter((group: any) => group.privacy === 'public').slice(0, 5);
+      void Promise.all(publicGroups.map(async (group: any) => {
+        try {
+          const postsResponse = await axios.get(`/api/groups/${group.id}/posts`, {
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+          return (Array.isArray(postsResponse.data) ? postsResponse.data : []).map((post: any) => ({
+            ...post,
+            groupName: group.name,
+          }));
+        } catch (error) {
+          console.error(`Error loading recommendations for group ${group.id}:`, error);
+          return [];
+        }
+      })).then(postsByGroup => {
+        setRecommendedPosts(postsByGroup.flat().sort((a: any, b: any) =>
+          new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+        ).slice(0, 10));
+      }).catch(error => {
+        console.error('Error loading recommended group posts:', error);
+      });
     } catch {
       setGroups([]);
+      setRecommendedPosts([]);
     } finally {
       setLoading(false);
     }
@@ -82,6 +110,7 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
       setGroups(prev => [res.data, ...prev]);
       setName('');
       setDescription('');
+      setShowCreateForm(false);
       onShowToast?.(language === 'so' ? 'Kooxda waa la sameeyay!' : 'Group created!', 'success');
       openGroup(res.data);
     } catch (err: any) {
@@ -211,6 +240,20 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
     }
   };
 
+  const likeRecommendedPost = async (post: any) => {
+    try {
+      const response = await axios.post(`/api/groups/${post.groupId}/posts/${post.id}/like`, {}, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      setRecommendedPosts(previous => previous.map(item =>
+        item.id === post.id ? { ...response.data, groupName: item.groupName } : item
+      ));
+    } catch (error) {
+      console.error('Error reacting to recommended group post:', error);
+      onShowToast?.(language === 'so' ? 'Like-ku ma shaqayn.' : 'Could not like this post.', 'error');
+    }
+  };
+
   const loadMembers = async (groupId: string) => {
     try {
       const res = await axios.get(`/api/groups/${groupId}/members`, {
@@ -301,6 +344,96 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
     if (p === 'private') return <Lock size={12} />;
     if (p === 'hidden') return <EyeOff size={12} />;
     return <Globe size={12} />;
+  };
+
+  const joinedGroups = groups.filter(group => (group.members || []).includes(user?.id));
+  const recommendedGroups = groups.filter(group =>
+    (group.privacy === 'public' || (group.invites || []).includes(user?.id)) &&
+    !(group.members || []).includes(user?.id)
+  );
+  const matchesSearch = (group: any) => {
+    const query = searchQuery.trim().toLowerCase();
+    return !query || `${group.name || ''} ${group.description || ''}`.toLowerCase().includes(query);
+  };
+  const renderGroupRow = (group: any, showJoin = false) => {
+    const imageUrl = group.cover && /^(https?:|\/|data:image)/i.test(group.cover);
+    return (
+      <article key={group.id} className="flex items-center gap-3 border-b border-[var(--sl-border-subtle)] bg-[var(--sl-bg-card)] px-4 py-3 last:border-b-0">
+        <button type="button" onClick={() => void openGroup(group)} className="h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-gradient-to-br from-slate-400 to-slate-600 text-lg font-bold text-white">
+          {imageUrl ? <img src={group.cover} alt="" className="h-full w-full object-cover" /> : (group.name || 'G').slice(0, 1).toUpperCase()}
+        </button>
+        <button type="button" onClick={() => void openGroup(group)} className="min-w-0 flex-1 text-left">
+          <span className="flex items-center gap-1 truncate text-base font-semibold text-[var(--sl-text)]">
+            {group.name}
+            {group.isPinned && <Pin size={14} className="shrink-0 fill-blue-600 text-blue-600" />}
+          </span>
+          <span className="mt-1 block truncate text-sm text-[var(--sl-text-secondary)]">
+            {(group.members || []).length} {language === 'so' ? 'xubnood' : 'members'}
+            {group.description ? ` · ${group.description}` : ''}
+          </span>
+        </button>
+        {showJoin ? (
+          <button
+            type="button"
+            onClick={() => void ((group.invites || []).includes(user?.id) ? acceptInvite(group.id) : join(group.id))}
+            className="shrink-0 rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+          >
+            {(group.invites || []).includes(user?.id)
+              ? (language === 'so' ? 'Aqbal' : 'Accept')
+              : (language === 'so' ? 'Ku biir' : 'Join')}
+          </button>
+        ) : (
+          <button type="button" onClick={() => void openGroup(group)} aria-label={language === 'so' ? 'Fur kooxda' : 'Open group'} className="shrink-0 p-2 text-[var(--sl-text-muted)]">
+            <ChevronRight size={20} />
+          </button>
+        )}
+      </article>
+    );
+  };
+  const renderRecommendedPost = (post: any) => {
+    const group = groups.find(item => item.id === post.groupId);
+    const liked = (post.likedBy || []).includes(user?.id);
+    return (
+      <article key={post.id} className="border-b border-[var(--sl-border-subtle)] bg-[var(--sl-bg-card)] last:border-b-0">
+        <div className="flex items-center gap-3 px-4 py-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[var(--sl-bg-muted)] font-bold text-[var(--sl-text)]">
+            {post.authorAvatar
+              ? <img src={post.authorAvatar} alt="" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+              : (post.authorName || 'U').slice(0, 1).toUpperCase()}
+          </div>
+          <div className="min-w-0 flex-1">
+            <button type="button" onClick={() => group && void openGroup(group)} className="block truncate text-left text-sm font-bold text-[var(--sl-text)]">
+              {post.groupName || (language === 'so' ? 'Koox' : 'Group')}
+            </button>
+            <p className="truncate text-xs text-[var(--sl-text-secondary)]">
+              {post.authorName || (language === 'so' ? 'Xubin' : 'Member')}
+              {post.created_at ? ` · ${new Date(post.created_at).toLocaleDateString()}` : ''}
+            </p>
+          </div>
+        </div>
+        {post.content && <p className="whitespace-pre-wrap px-4 pb-3 text-[15px] leading-6 text-[var(--sl-text)]">{post.content}</p>}
+        {post.mediaUrl && (
+          <div className="flex aspect-[4/5] max-h-[70vh] items-center justify-center overflow-hidden bg-black">
+            {post.mediaType === 'video' ? (
+              <VideoPlayer src={post.mediaUrl} controls className="h-full w-full object-contain" playsInline preload="metadata" />
+            ) : (
+              <img src={post.mediaUrl} alt="" className="h-full w-full object-contain" referrerPolicy="no-referrer" />
+            )}
+          </div>
+        )}
+        <div className="flex items-center justify-between px-4 py-2.5">
+          <button type="button" onClick={() => void likeRecommendedPost(post)} className={`inline-flex items-center gap-1.5 text-sm font-semibold ${liked ? 'text-blue-600' : 'text-[var(--sl-text-secondary)]'}`}>
+            <ThumbsUp size={17} fill={liked ? 'currentColor' : 'none'} />
+            {post.likes || 0}
+          </button>
+          {group && (
+            <button type="button" onClick={() => void openGroup(group)} className="text-sm font-semibold text-blue-600">
+              {language === 'so' ? 'Eeg kooxda' : 'View group'}
+            </button>
+          )}
+        </div>
+      </article>
+    );
   };
 
   if (activeGroup) {
@@ -480,8 +613,8 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
                 )}
                 <div className="mt-2 flex items-center gap-3">
                   <button type="button" onClick={() => likePost(p.id)}
-                    className={`flex items-center gap-1 text-xs font-semibold ${(p.likedBy || []).includes(user?.id) ? 'text-indigo-600' : 'text-gray-500'}`}>
-                    <Heart size={14} fill={(p.likedBy || []).includes(user?.id) ? 'currentColor' : 'none'} />
+                    className={`flex items-center gap-1 text-xs font-semibold ${(p.likedBy || []).includes(user?.id) ? 'text-blue-600' : 'text-gray-500'}`}>
+                    <ThumbsUp size={14} fill={(p.likedBy || []).includes(user?.id) ? 'currentColor' : 'none'} />
                     {p.likes || 0}
                   </button>
                   {(p.authorId === user?.id || canModerate) && (
@@ -500,87 +633,132 @@ export const GroupsSection: React.FC<Props> = ({ user, authToken, onShowToast })
   }
 
   return (
-    <div className="max-w-2xl mx-auto space-y-6 py-2">
-      <div className="flex items-center gap-2">
-        <Users className="text-indigo-600" size={22} />
-        <h2 className="text-lg font-black text-gray-900 dark:text-white">
-          {language === 'so' ? 'Kooxaha (Groups)' : 'Groups'}
-        </h2>
-      </div>
-      <form onSubmit={createGroup} className="bg-white dark:bg-[var(--sl-bg-card)] border border-gray-150 dark:border-gray-800 rounded-2xl p-4 space-y-3 shadow-sm">
-        <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center gap-1">
-          <Plus size={14} /> {language === 'so' ? 'Samee koox cusub' : 'Create group'}
-        </h3>
-        <input value={name} onChange={e => setName(e.target.value)}
-          placeholder={language === 'so' ? 'Magaca kooxda' : 'Group name'}
-          className="w-full px-3 py-2 rounded-xl text-sm bg-gray-50 dark:bg-[var(--sl-bg-muted)] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white"
-          maxLength={80} required />
-        <textarea value={description} onChange={e => setDescription(e.target.value)}
-          placeholder={language === 'so' ? 'Sharaxaad (ikhtiyaari)' : 'Description (optional)'}
-          className="w-full px-3 py-2 rounded-xl text-sm bg-gray-50 dark:bg-[var(--sl-bg-muted)] border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white resize-none"
-          rows={2} maxLength={500} />
-        <div className="flex gap-2 flex-wrap">
-          {(['public', 'private', 'hidden'] as const).map(opt => (
-            <button key={opt} type="button" onClick={() => setPrivacy(opt)}
-              className={`px-3 py-1.5 rounded-full text-[11px] font-bold border transition-all ${
-                privacy === opt ? 'bg-[var(--somluul-primary)] text-white border-[var(--somluul-primary)]' : 'bg-transparent text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700'
-              }`}>{opt}</button>
+    <div className="mx-auto w-full max-w-2xl pb-24">
+      <div className="sticky top-12 z-20 border-b border-[var(--sl-border)] bg-[var(--sl-bg)]/95 px-4 py-3 backdrop-blur md:top-14">
+        <div className="flex items-center gap-2">
+          <h2 className="hidden flex-1 text-xl font-bold text-[var(--sl-text)] md:block">
+            {language === 'so' ? 'Kooxaha' : 'Groups'}
+          </h2>
+          {searchOpen && (
+            <input
+              value={searchQuery}
+              onChange={event => setSearchQuery(event.target.value)}
+              placeholder={language === 'so' ? 'Raadi kooxo' : 'Search groups'}
+              className="min-w-0 flex-1 rounded-full bg-[var(--sl-bg-muted)] px-4 py-2 text-sm text-[var(--sl-text)] outline-none"
+              autoFocus
+            />
+          )}
+          <button type="button" onClick={() => setShowCreateForm(true)} aria-label={language === 'so' ? 'Samee koox' : 'Create group'} className="ml-auto rounded-full bg-[var(--sl-bg-muted)] p-2.5 text-[var(--sl-text)]">
+            <Plus size={20} />
+          </button>
+          <button type="button" onClick={() => { setSearchOpen(value => !value); setSearchQuery(''); }} aria-label={language === 'so' ? 'Raadi' : 'Search'} className="rounded-full bg-[var(--sl-bg-muted)] p-2.5 text-[var(--sl-text)]">
+            <Search size={20} />
+          </button>
+        </div>
+        <div className="no-scrollbar mt-3 flex gap-2 overflow-x-auto">
+          {([
+            ['for-you', language === 'so' ? 'Adiga' : 'For you'],
+            ['your-groups', language === 'so' ? 'Kooxahaaga' : 'Your groups'],
+            ['your-activity', language === 'so' ? 'Waxqabadkaaga' : 'Your activity'],
+            ['discover', language === 'so' ? 'Baadh' : 'Discover'],
+          ] as const).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveView(id)}
+              className={`shrink-0 rounded-full px-4 py-2 text-sm font-semibold ${
+                activeView === id
+                  ? 'bg-blue-100 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300'
+                  : 'bg-[var(--sl-bg-muted)] text-[var(--sl-text)]'
+              }`}
+            >
+              {label}
+            </button>
           ))}
         </div>
-        <button type="submit" disabled={creating}
-          className="w-full py-2.5 rounded-xl bg-[var(--somluul-primary)] hover:bg-indigo-500 text-white text-xs font-bold disabled:opacity-50">
-          {creating ? '…' : (language === 'so' ? 'Abuur' : 'Create')}
-        </button>
-      </form>
+      </div>
+
+      {showCreateForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => setShowCreateForm(false)}>
+          <form onSubmit={createGroup} onClick={event => event.stopPropagation()} className="w-full max-w-md space-y-3 rounded-2xl bg-[var(--sl-bg-card)] p-5 shadow-xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-lg font-bold text-[var(--sl-text)]">{language === 'so' ? 'Samee koox cusub' : 'Create group'}</h3>
+              <button type="button" onClick={() => setShowCreateForm(false)} aria-label={language === 'so' ? 'Xir' : 'Close'}><X size={20} /></button>
+            </div>
+            <input value={name} onChange={event => setName(event.target.value)} placeholder={language === 'so' ? 'Magaca kooxda' : 'Group name'} className="w-full rounded-xl border border-[var(--sl-border)] bg-[var(--sl-bg-muted)] px-3 py-2 text-sm text-[var(--sl-text)]" maxLength={80} required />
+            <textarea value={description} onChange={event => setDescription(event.target.value)} placeholder={language === 'so' ? 'Sharaxaad (ikhtiyaari)' : 'Description (optional)'} className="w-full resize-none rounded-xl border border-[var(--sl-border)] bg-[var(--sl-bg-muted)] px-3 py-2 text-sm text-[var(--sl-text)]" rows={3} maxLength={500} />
+            <div className="flex flex-wrap gap-2">
+              {(['public', 'private', 'hidden'] as const).map(option => (
+                <button key={option} type="button" onClick={() => setPrivacy(option)} className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${privacy === option ? 'border-blue-600 bg-blue-600 text-white' : 'border-[var(--sl-border)] text-[var(--sl-text-secondary)]'}`}>
+                  {option}
+                </button>
+              ))}
+            </div>
+            <button type="submit" disabled={creating} className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+              {creating ? '…' : (language === 'so' ? 'Abuur' : 'Create')}
+            </button>
+          </form>
+        </div>
+      )}
+
       {loading ? (
-        <p className="text-center text-xs text-gray-500 py-8">Loading…</p>
-      ) : groups.length === 0 ? (
-        <p className="text-center text-xs text-gray-500 py-8">
-          {language === 'so' ? 'Weli koox ma jirto — samee mid.' : 'No groups yet — create one.'}
-        </p>
+        <div className="mt-4 space-y-3">
+          {[0, 1, 2].map(item => <div key={item} className="h-20 animate-pulse bg-[var(--sl-bg-muted)]" />)}
+        </div>
       ) : (
-        <div className="space-y-3">
-          {groups.map(g => {
-            const isMember = (g.members || []).includes(user?.id);
-            const isOwner = g.ownerId === user?.id;
-            return (
-              <div key={g.id} className="bg-white dark:bg-[var(--sl-bg-card)] border border-gray-150 dark:border-gray-800 rounded-2xl p-4 shadow-sm flex gap-3 items-start">
-                <button type="button" onClick={() => openGroup(g)}
-                  className="w-12 h-12 rounded-xl bg-gradient-to-br from-indigo-500 to-violet-500 text-white flex items-center justify-center font-black text-lg shrink-0">
-                  {(g.name || 'G')[0].toUpperCase()}
+        <div className="mt-2 overflow-hidden border-y border-[var(--sl-border-subtle)] bg-[var(--sl-bg-card)]">
+          {activeView === 'for-you' && (
+            <section>
+              <div className="flex items-center justify-between px-4 py-4">
+                <h3 className="text-lg font-bold text-[var(--sl-text)]">{language === 'so' ? 'Kooxahaaga' : 'Your groups'}</h3>
+                <button type="button" onClick={() => setActiveView('your-groups')} className="text-sm font-semibold text-blue-600">
+                  {language === 'so' ? 'Dhammaan eeg' : 'See all'}
                 </button>
-                <button type="button" onClick={() => openGroup(g)} className="grow min-w-0 text-left">
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-sm font-bold text-gray-900 dark:text-white truncate">{g.name}</h4>
-                    <span className="text-gray-400 flex items-center gap-0.5 text-[10px]">{privacyIcon(g.privacy)} {g.privacy}</span>
-                  </div>
-                  {g.description && <p className="text-xs text-gray-500 mt-0.5 line-clamp-2">{g.description}</p>}
-                  <p className="text-[10px] text-gray-400 mt-1">{(g.members || []).length} members · Open</p>
-                </button>
-                <div className="shrink-0">
-                  {isMember ? (
-                    <button type="button" disabled={isOwner} onClick={() => leave(g.id)}
-                      className="flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-bold bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-200 disabled:opacity-40">
-                      <LogOut size={12} /> Leave
-                    </button>
-                  ) : (
-                    <div className="flex flex-col gap-1">
-                      <button type="button" onClick={() => join(g.id)}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-bold bg-[var(--somluul-primary)] text-white">
-                        <LogIn size={12} /> Join
-                      </button>
-                      {(g.invites || []).includes(user?.id) && (
-                        <button type="button" onClick={() => acceptInvite(g.id)}
-                          className="flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] font-bold bg-emerald-600 text-white">
-                          Accept invite
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
               </div>
+              {joinedGroups.filter(matchesSearch).length
+                ? joinedGroups.filter(matchesSearch).slice(0, 5).map(group => renderGroupRow(group))
+                : <p className="px-4 pb-4 text-sm text-[var(--sl-text-muted)]">{language === 'so' ? 'Weli koox kuma biirin.' : 'You have not joined any groups yet.'}</p>}
+            </section>
+          )}
+
+          {activeView === 'for-you' && (
+            <section className="border-t border-[var(--sl-border-subtle)]">
+              <h3 className="px-4 py-4 text-lg font-bold text-[var(--sl-text)]">{language === 'so' ? 'Laguu soo jeediyay' : 'Recommended for you'}</h3>
+              {recommendedPosts.filter(post => matchesSearch({ name: post.groupName, description: post.content })).length
+                ? recommendedPosts.filter(post => matchesSearch({ name: post.groupName, description: post.content })).map(renderRecommendedPost)
+                : recommendedGroups.filter(matchesSearch).length
+                  ? recommendedGroups.filter(matchesSearch).slice(0, 8).map(group => renderGroupRow(group, true))
+                  : <p className="px-4 pb-4 text-sm text-[var(--sl-text-muted)]">{language === 'so' ? 'Talooyin cusub lama helin.' : 'No recommendations right now.'}</p>}
+            </section>
+          )}
+
+          {activeView !== 'for-you' && (() => {
+            const viewGroups = activeView === 'your-groups'
+              ? joinedGroups
+              : activeView === 'your-activity'
+                ? joinedGroups.filter(group => group.ownerId === user?.id)
+                : recommendedGroups;
+            const filteredGroups = viewGroups.filter(matchesSearch);
+            const title = activeView === 'your-groups'
+              ? (language === 'so' ? 'Kooxahaaga' : 'Your groups')
+              : activeView === 'your-activity'
+                ? (language === 'so' ? 'Kooxaha aad maamusho' : 'Groups you manage')
+                : (language === 'so' ? 'Sahami kooxaha' : 'Discover groups');
+            return (
+              <section>
+                <h3 className="px-4 py-4 text-lg font-bold text-[var(--sl-text)]">{title}</h3>
+                {filteredGroups.length ? filteredGroups.map(group => renderGroupRow(group, activeView === 'discover')) : (
+                  <p className="px-4 pb-5 text-sm text-[var(--sl-text-muted)]">
+                    {activeView === 'your-activity'
+                      ? (language === 'so' ? 'Weli koox ma maamusho.' : 'You do not manage any groups yet.')
+                      : activeView === 'discover'
+                        ? (language === 'so' ? 'Kooxo la heli karo ma jiraan.' : 'No groups to discover right now.')
+                        : (language === 'so' ? 'Weli koox kuma biirin.' : 'You have not joined any groups yet.')}
+                  </p>
+                )}
+              </section>
             );
-          })}
+          })()}
         </div>
       )}
     </div>

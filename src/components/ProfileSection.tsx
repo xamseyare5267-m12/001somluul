@@ -13,7 +13,7 @@ import { formatTimeAgo } from '../utils';
 import { motion, AnimatePresence } from 'motion/react';
 import { VideoPlayer } from './VideoPlayer';
 import { DEFAULT_SOMLUUL_LOGO } from './defaultLogo';
-import { uploadMediaFile } from '../lib/scaleClient';
+import { fetchProfileFollowState, setProfileFollowing, uploadMediaFile } from '../lib/scaleClient';
 
 interface ProfileSectionProps {
   user: Profile; // The currently logged-in user
@@ -148,6 +148,7 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
   // Friendship state from API / db.json
   const [friendshipState, setFriendshipState] = useState<'none' | 'sent' | 'received' | 'friends'>('none');
   const [isFollowed, setIsFollowed] = useState(false);
+  const [isFollowActionPending, setIsFollowActionPending] = useState(false);
 
   // Load all profile details (background refresh — UI already shows cache/session)
   const fetchProfileDetails = async () => {
@@ -300,6 +301,24 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
       const targetName = `${targetProfile.first_name || ''} ${targetProfile.last_name || ''}`.toLowerCase().trim();
       const targetId = targetProfile.id;
 
+      let scaleFollowState: boolean | undefined;
+      if (authToken && !isOwnProfile && targetId) {
+        try {
+          const followState = await fetchProfileFollowState(targetId);
+          if (typeof followState?.isFollowing === 'boolean') {
+            scaleFollowState = followState.isFollowing;
+            targetProfile = {
+              ...targetProfile,
+              isFollowing: followState.isFollowing,
+              followersCount: followState.target?.followersCount ?? targetProfile.followersCount,
+            };
+            setProfile(targetProfile);
+          }
+        } catch (error) {
+          console.error('Error loading profile follow state:', error);
+        }
+      }
+
       const userPosts = mergedPosts.filter((p: any) => {
         const postHandle = (p.author?.handle || '').toLowerCase();
         const postName = (p.author?.name || '').toLowerCase().trim();
@@ -333,7 +352,11 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
 
       // 3. Determine following & friend status
       // Following status
-      const currentlyFollowed = targetProfile.followers?.includes(user.id) || false;
+      const currentlyFollowed = typeof scaleFollowState === 'boolean'
+        ? scaleFollowState
+        : typeof targetProfile.isFollowing === 'boolean'
+        ? targetProfile.isFollowing
+        : targetProfile.followers?.includes(user.id) || user.following?.includes(targetId) || false;
       setIsFollowed(currentlyFollowed);
 
       // Friends status
@@ -344,7 +367,9 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
       const targetFriends = targetProfile.friends || [];
       const targetRequestsSent = targetProfile.friendRequests || [];
 
-      if (userFriends.includes(targetProfile.id)) {
+      if (targetProfile.friendshipState) {
+        setFriendshipState(targetProfile.friendshipState);
+      } else if (userFriends.includes(targetProfile.id)) {
         setFriendshipState('friends');
       } else if (userRequestsSent.includes(targetProfile.id)) {
         setFriendshipState('sent');
@@ -578,26 +603,33 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
   // Toggle Follow
   const handleToggleFollow = async () => {
     if (!profile) return;
+    const wasFollowing = isFollowed;
+    setIsFollowActionPending(true);
     try {
-      const res = await axios.post(`/api/profiles/${profile.id}/follow`, {}, {
-        headers: { Authorization: `Bearer ${authToken}` }
-      });
-      setIsFollowed(res.data.isFollowing);
+      const result = await setProfileFollowing(profile.id, !wasFollowing);
+      setIsFollowed(result.isFollowing);
       setProfile(prev => {
         if (!prev) return null;
-        const updatedFollowers = res.data.target.followers || [];
+        const updatedFollowers = Array.isArray(result.target?.followers)
+          ? result.target.followers
+          : prev.followers;
+        const previousCount = prev.followersCount ?? prev.followers?.length ?? 0;
+        const countDelta = result.isFollowing === wasFollowing ? 0 : result.isFollowing ? 1 : -1;
         return {
           ...prev,
-          followers: updatedFollowers,
-          followersCount: updatedFollowers.length,
+          ...(updatedFollowers ? { followers: updatedFollowers } : {}),
+          followersCount: result.target?.followersCount ?? (previousCount + countDelta),
         };
       });
-      onShowToast(res.data.isFollowing ? 'Hadda waad la socotaa qofkaan!' : 'Waad joojisay la socoshada qofkaan.', 'success');
+      onShowToast(result.isFollowing ? 'Hadda waad la socotaa qofkaan!' : 'Waad joojisay la socoshada qofkaan.', 'success');
     } catch (err) {
       console.error('Error toggling follow:', err);
-      // Fallback
-      setIsFollowed(!isFollowed);
-      onShowToast(!isFollowed ? 'Hadda waad la socotaa (Local)' : 'Waad joojisay la socoshada (Local)', 'success');
+      onShowToast(
+        language === 'so' ? 'Follow-ku ma shaqeyn. Mar kale isku day.' : 'Follow failed. Please try again.',
+        'error'
+      );
+    } finally {
+      setIsFollowActionPending(false);
     }
   };
 
@@ -1041,7 +1073,9 @@ export const ProfileSection: React.FC<ProfileSectionProps> = ({
               <>
                 {/* Follow/Unfollow Button */}
                 <button
+                  type="button"
                   onClick={handleToggleFollow}
+                  disabled={isFollowActionPending}
                   className={`px-3.5 py-2 text-xs font-bold rounded-xl shadow-xs transition-all flex items-center gap-1.5 cursor-pointer ${
                     isFollowed
                       ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400 border border-indigo-200'

@@ -32,6 +32,7 @@ interface DBStructure {
   files: FileMetadata[];
   credentials: DBCredential[];
   posts?: Post[];
+  savedPosts?: { userId: string; postId: string; created_at: string }[];
   stories?: Story[];
   system_notice?: string;
   activity_logs?: ActivityLog[];
@@ -351,7 +352,7 @@ function initializeDB(): DBStructure {
       };
       needWrite = true;
     }
-    if (!parsed.notifications) { parsed.notifications = []; needWrite = true; }
+    if (!Array.isArray(parsed.notifications)) { parsed.notifications = []; needWrite = true; }
     if (!parsed.chatRooms) { parsed.chatRooms = []; needWrite = true; }
     if (!parsed.chatMessages) { parsed.chatMessages = []; needWrite = true; }
 
@@ -368,6 +369,7 @@ function initializeDB(): DBStructure {
 // Read database
 export function readDB(): DBStructure {
   if (memoryDbCache) {
+    if (!Array.isArray(memoryDbCache.notifications)) memoryDbCache.notifications = [];
     return memoryDbCache;
   }
   const db = initializeDB();
@@ -549,7 +551,7 @@ export function registerUser(
   // through the dedicated /api/owner/auth/validate flow (OWNER_USERNAME /
   // OWNER_PASSWORD env vars), never by registering through the public
   // sign-up form with a specific hardcoded address.
-  if (db.profiles.some(p => p.email === normalizedEmail)) {
+  if (db.profiles.some(p => String(p.email || '').trim().toLowerCase() === normalizedEmail)) {
     return { success: false, message: 'Email already registered.' };
   }
 
@@ -584,7 +586,7 @@ export function authenticateUser(email: string, password: string): { success: bo
   const db = readDB();
   const normalizedEmail = email.toLowerCase().trim();
 
-  const user = db.profiles.find(p => p.email === normalizedEmail);
+  const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
   if (!user) {
     return { success: false, message: 'Invalid email or password.' };
   }
@@ -614,7 +616,7 @@ export function resetUserPassword(email: string, newPassword: string): { success
   const db = readDB();
   const normalizedEmail = email.toLowerCase().trim();
 
-  const user = db.profiles.find(p => p.email === normalizedEmail);
+  const user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
   if (!user) {
     return { success: false, message: 'User not found.' };
   }
@@ -641,7 +643,7 @@ export function findOrCreateSocialUser(
   const db = readDB();
   const normalizedEmail = email.toLowerCase().trim();
 
-  let user = db.profiles.find(p => p.email === normalizedEmail);
+  let user = db.profiles.find(p => String(p.email || '').trim().toLowerCase() === normalizedEmail);
   
   if (user) {
     // Update existing user's last login and login method if not set

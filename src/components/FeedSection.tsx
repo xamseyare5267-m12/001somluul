@@ -1,10 +1,20 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import axios from 'axios'
-import { fetchFeedPosts, createFeedPost, reactToPost, commentOnPost, uploadMediaFile, prefetchScaleStatus } from '../lib/scaleClient';
+import {
+  fetchFeedPosts,
+  fetchSavedPostIds,
+  setPostSaved,
+  setProfileFollowing,
+  createFeedPost,
+  reactToPost,
+  commentOnPost,
+  uploadMediaFile,
+  prefetchScaleStatus
+} from '../lib/scaleClient';
 import { useLanguage } from './LanguageContext';
 import { assertCleanContent, assertCleanFile } from '../lib/contentSafety';
 import { 
-  Heart, MessageCircle, Share2, Send, MoreHorizontal, Plus, Video, Image, Music,
+  ArrowLeft, ChevronLeft, ChevronRight, Heart, ThumbsUp, MessageCircle, Share2, Send, MoreHorizontal, Plus, Video, Image, Music,
   Globe, Bookmark, Sparkles, Check, X, HardDrive, Download, FileText, Megaphone,
   MessageSquare, Minimize2, Maximize2, ShieldCheck, Users, Smile, HeartHandshake, Eye,
   RefreshCw, Play
@@ -21,6 +31,9 @@ interface FeedSectionProps {
   onDownloadFile?: (file: any) => void;
   onShowToast?: (message: string, type: 'success' | 'error') => void;
   onViewProfile?: (userIdOrHandle: string) => void;
+  commentsPostId?: string | null;
+  onOpenComments?: (postId: string) => void;
+  onCloseComments?: () => void;
 }
 
 interface ActiveChatBox {
@@ -31,13 +44,37 @@ interface ActiveChatBox {
   isMinimized: boolean;
 }
 
+interface FeedVideoItem {
+  postId: string;
+  mediaIndex: number;
+  url: string;
+  title: string;
+}
+
+const isVideoSource = (url?: string, mediaType?: string) =>
+  mediaType === 'video' || Boolean(url && (
+    url.startsWith('data:video') ||
+    /\.(mp4|webm|mov|mkv|avi)(?:[?#]|$)/i.test(url)
+  ));
+
+const getDisplayHandle = (handle?: string | null) => {
+  const cleanHandle = String(handle || '').trim().replace(/^@+/, '');
+  if (!cleanHandle || /^(owner|admin|member|somluul)$/i.test(cleanHandle) || /owner[\s_-]*secure/i.test(cleanHandle)) {
+    return '';
+  }
+  return cleanHandle;
+};
+
 export const FeedSection: React.FC<FeedSectionProps> = ({
   user,
   authToken,
   onGoToStorage,
   onDownloadFile,
   onShowToast,
-  onViewProfile
+  onViewProfile,
+  commentsPostId,
+  onOpenComments,
+  onCloseComments
 }) => {
   const { t, language } = useLanguage();
 
@@ -81,15 +118,19 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
   // State Management
   const [posts, setPosts] = useState<Post[]>([]);
+  const savedPostIdsRef = useRef<Set<string>>(new Set());
+  const [savingPostIds, setSavingPostIds] = useState<Set<string>>(new Set());
+  const [pendingFollowIds, setPendingFollowIds] = useState<Set<string>>(new Set());
   const [feedPage, setFeedPage] = useState(1);
   const [feedHasMore, setFeedHasMore] = useState(true);
   const [feedLoadingMore, setFeedLoadingMore] = useState(false);
   const [stories, setStories] = useState<Story[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(true);
   const [feedError, setFeedError] = useState<string | null>(null);
   const [userFiles, setUserFiles] = useState<any[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [systemNotice, setSystemNotice] = useState('');
+  const [isDeletingSystemNotice, setIsDeletingSystemNotice] = useState(false);
 
   // Active floating chat boxes (Facebook-style)
   const [activeChats, setActiveChats] = useState<ActiveChatBox[]>([]);
@@ -108,7 +149,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const [isCreatingStory, setIsCreatingStory] = useState(false);
 
   // New Post States
-  const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type?: string; title?: string } | null>(null);
+  const [previewMediaModal, setPreviewMediaModal] = useState<{ url: string; type?: string; title?: string; videoIndex?: number } | null>(null);
   const [newPostContent, setNewPostContent] = useState('');
   const [composerExpanded, setComposerExpanded] = useState(false);
   const [postType, setPostType] = useState<'text' | 'image' | 'audio' | 'video'>('text');
@@ -121,6 +162,37 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const [hiddenPostIds, setHiddenPostIds] = useState<string[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  const feedVideoItems = useMemo<FeedVideoItem[]>(() => posts.flatMap(post => {
+    if (post.mediaList?.length) {
+      return post.mediaList.flatMap((item, mediaIndex) =>
+        isVideoSource(item.url, item.mediaType || item.type)
+          ? [{ postId: post.id, mediaIndex, url: item.url, title: post.content }]
+          : []
+      );
+    }
+    return isVideoSource(post.mediaUrl, post.mediaType) && post.mediaUrl
+      ? [{ postId: post.id, mediaIndex: -1, url: post.mediaUrl, title: post.content }]
+      : [];
+  }), [posts]);
+
+  const openFeedVideo = (post: Post, url: string, mediaIndex: number) => {
+    const videoIndex = feedVideoItems.findIndex(video =>
+      video.postId === post.id && video.mediaIndex === mediaIndex
+    );
+    setPreviewMediaModal({ url, type: 'video', title: post.content, videoIndex });
+  };
+
+  const navigateFeedVideo = (direction: -1 | 1) => {
+    setPreviewMediaModal(current => {
+      if (current?.type !== 'video' || feedVideoItems.length < 2) return current;
+      const currentIndex = current.videoIndex ?? feedVideoItems.findIndex(video => video.url === current.url);
+      const nextIndex = currentIndex + direction;
+      if (nextIndex < 0 || nextIndex >= feedVideoItems.length) return current;
+      const nextVideo = feedVideoItems[nextIndex];
+      return { ...nextVideo, type: 'video', videoIndex: nextIndex };
+    });
+  };
+
   // Comment & Share States
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [replyToComment, setReplyToComment] = useState<Record<string, string | null>>({});
@@ -131,6 +203,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const storyFileInputRef = useRef<HTMLInputElement | null>(null);
   const chatScrollRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const commentInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Active online contacts — real users only (fetched from API)
   const [onlineContacts, setOnlineContacts] = useState<{ id: string; name: string; avatar: string | null; bio?: string }[]>([]);
@@ -173,9 +246,37 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const fetchPosts = async (page = 1, append = false) => {
     try {
       if (append) setFeedLoadingMore(true);
-      else setFeedError(null);
-      const feedResult = await fetchFeedPosts({ page, limit: 30 });
-      const serverPosts = feedResult.list;
+      else {
+        setFeedLoadingMore(false);
+        setIsLoading(true);
+        setFeedError(null);
+      }
+      const savedStatePromise = async () => {
+        if (append || !authToken) return { postIds: null, error: null as unknown };
+        try {
+          return { postIds: await fetchSavedPostIds(), error: null as unknown };
+        } catch (error) {
+          return { postIds: null, error };
+        }
+      };
+      const [feedResult, savedState] = await Promise.all([
+        fetchFeedPosts({ page, limit: 30 }),
+        savedStatePromise(),
+      ]);
+      if (!append) {
+        savedPostIdsRef.current = new Set(savedState.postIds || []);
+        if (savedState.error) {
+          console.error('Error loading saved posts:', savedState.error);
+          onShowToast?.(
+            language === 'so' ? 'Qoraallada la kaydiyay lama soo heli karin.' : 'Could not load saved posts.',
+            'error'
+          );
+        }
+      }
+      const serverPosts = feedResult.list.map((post: Post) => ({
+        ...post,
+        isSaved: savedPostIdsRef.current.has(post.id),
+      }));
       const hasMore = feedResult.hasMore;
 
       const mergedPosts = [...serverPosts];
@@ -217,9 +318,10 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
   const fetchStories = async () => {
     try {
-      const response = await axios.get('/api/stories');
-      let serverStories = response.data || [];
-
+      const response = await axios.get<Story[]>('/api/stories');
+      const serverStories = Array.isArray(response.data)
+        ? response.data.filter(story => story && story.id && story.mediaUrl)
+        : [];
       setStories(serverStories);
     } catch (err) {
       console.error('Error fetching stories:', err);
@@ -227,6 +329,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   };
 
   interface StoryGroup {
+    authorId?: string;
     authorName: string;
     authorAvatar: string | null;
     items: Story[];
@@ -236,11 +339,17 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   // Group stories by author so each user has ONE story card/entry
   const groupedStories = useMemo<StoryGroup[]>(() => {
     const map: { [key: string]: StoryGroup } = {};
-    stories.forEach(s => {
-      const key = (s.authorName || 'SomLuul User').trim().toLowerCase();
+    const chronologicalStories = [...stories].sort((a, b) =>
+      new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
+    );
+    chronologicalStories.forEach(s => {
+      const authorName = (s.authorName || 'SomLuul User').trim();
+      const authorId = s.authorId || s.userId;
+      const key = authorId || authorName.toLowerCase();
       if (!map[key]) {
         map[key] = {
-          authorName: s.authorName || 'SomLuul User',
+          authorId,
+          authorName,
           authorAvatar: s.authorAvatar || null,
           items: [],
           hasUnread: false
@@ -262,6 +371,27 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
       console.error('Error fetching system notice:', err);
     }
   };
+
+  const handleDeleteSystemNotice = async () => {
+    if (!authToken || user?.role !== 'admin') return;
+    if (!window.confirm(t('confirm_delete_announcement'))) return;
+
+    setIsDeletingSystemNotice(true);
+    try {
+      await axios.post('/api/admin/system-notice', { notice: '' }, {
+        headers: { Authorization: `Bearer ${authToken}` }
+      });
+      setSystemNotice('');
+      onShowToast?.(t('announcement_deleted'), 'success');
+    } catch (err) {
+      console.error('Error deleting system notice:', err);
+      onShowToast?.(t('announcement_delete_failed'), 'error');
+    } finally {
+      setIsDeletingSystemNotice(false);
+    }
+  };
+
+  const openComments = (postId: string) => onOpenComments?.(postId);
 
   const handleRefreshFeed = async () => {
     setIsRefreshing(true);
@@ -286,6 +416,11 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
     fetchPosts();
     fetchStories();
     fetchSystemNotice();
+    const refreshStories = () => {
+      if (document.visibilityState === 'visible') void fetchStories();
+    };
+    const storyRefreshTimer = window.setInterval(refreshStories, 15000);
+    window.addEventListener('somluul:stories-changed', refreshStories);
 
     if (authToken) {
       setLoadingFiles(true);
@@ -303,6 +438,10 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
         setLoadingFiles(false);
       });
     }
+    return () => {
+      window.clearInterval(storyRefreshTimer);
+      window.removeEventListener('somluul:stories-changed', refreshStories);
+    };
   }, [authToken]);
 
   // Handle active story viewer progress bar
@@ -640,7 +779,8 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
       const newStoryItem = response.data;
 
-      setStories([newStoryItem, ...stories]);
+      setStories(previous => [newStoryItem, ...previous.filter(story => story.id !== newStoryItem.id)]);
+      window.dispatchEvent(new Event('somluul:stories-changed'));
       setShowStoryCreator(false);
       setNewStoryMedia('');
       setCustomStoryUrl('');
@@ -673,7 +813,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
   const [reactionPickerFor, setReactionPickerFor] = useState<string | null>(null);
 
   const REACTION_META: Record<ReactionKind, { emoji: string; label: string; color: string }> = {
-    like:  { emoji: '👍', label: 'Like',  color: 'text-indigo-600' },
+    like:  { emoji: '👍', label: 'Like',  color: 'text-blue-600' },
     love:  { emoji: '❤️', label: 'Love',  color: 'text-red-500' },
     haha:  { emoji: '😆', label: 'Haha',  color: 'text-amber-500' },
     wow:   { emoji: '😮', label: 'Wow',   color: 'text-amber-400' },
@@ -740,18 +880,134 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
     }
   };
 
-  // Bookmarks
-  const toggleSave = (postId: string) => {
-    setPosts(posts.map(p => {
-      if (p.id === postId) {
-        const nextSaved = !p.isSaved;
-        if (onShowToast) {
-          onShowToast(nextSaved ? 'Waa lagu daray kuwa la kaydsaday!' : 'Waa laga saaray kuwa la kaydsaday.', 'success');
+  const getPostAuthorId = (post: Post) => post.author.id || post.authorId;
+
+  const isOwnPost = (post: Post) => {
+    const authorId = getPostAuthorId(post);
+    if (authorId && user?.id) return authorId === user.id;
+    const postHandle = String(post.author.handle || '').toLowerCase();
+    const myHandles = [
+      user?.username,
+      user?.email?.split('@')[0],
+    ].filter(Boolean).map((handle: string) => handle.toLowerCase());
+    return !!postHandle && myHandles.includes(postHandle);
+  };
+
+  const isFollowingPostAuthor = (post: Post): boolean | undefined => {
+    if (typeof post.author.isFollowing === 'boolean') return post.author.isFollowing;
+    const authorId = getPostAuthorId(post);
+    if (authorId && Array.isArray(user?.following)) return user.following.includes(authorId);
+    return undefined;
+  };
+
+  const toggleFollowPostAuthor = async (post: Post) => {
+    if (!authToken) {
+      onShowToast?.(
+        language === 'so' ? 'Gal si aad qof u follow-gareyso.' : 'Sign in to follow people.',
+        'error'
+      );
+      return;
+    }
+
+    const requestKey = getPostAuthorId(post) || post.author.handle || post.id;
+    if (pendingFollowIds.has(requestKey)) return;
+    setPendingFollowIds(previous => new Set(previous).add(requestKey));
+
+    try {
+      let authorId = getPostAuthorId(post);
+      let currentlyFollowing = isFollowingPostAuthor(post);
+
+      if (!authorId || typeof currentlyFollowing !== 'boolean') {
+        const lookupKey = authorId || post.author.handle;
+        if (!lookupKey) throw new Error('Post author profile is unavailable.');
+        const profileResponse = await axios.get(`/api/profiles/${encodeURIComponent(lookupKey)}`, {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        authorId = profileResponse.data?.id || authorId;
+        if (typeof profileResponse.data?.isFollowing === 'boolean') {
+          currentlyFollowing = profileResponse.data.isFollowing;
         }
-        return { ...p, isSaved: nextSaved };
       }
-      return p;
-    }));
+
+      if (!authorId || typeof currentlyFollowing !== 'boolean') {
+        throw new Error('Could not determine the current follow state.');
+      }
+
+      const result = await setProfileFollowing(authorId, !currentlyFollowing);
+      setPosts(previous => previous.map(item => {
+        const itemAuthorId = getPostAuthorId(item);
+        const sameAuthor = itemAuthorId
+          ? itemAuthorId === authorId
+          : item.author.handle === post.author.handle;
+        return sameAuthor
+          ? { ...item, author: { ...item.author, id: authorId, isFollowing: result.isFollowing } }
+          : item;
+      }));
+      onShowToast?.(
+        result.isFollowing
+          ? (language === 'so' ? 'Hadda waad la socotaa qofkaan.' : 'You are now following this person.')
+          : (language === 'so' ? 'Waad joojisay la socoshada qofkaan.' : 'You unfollowed this person.'),
+        'success'
+      );
+    } catch (error) {
+      console.error('Error following post author:', error);
+      onShowToast?.(
+        language === 'so' ? 'Follow-ku ma shaqeyn. Mar kale isku day.' : 'Follow failed. Please try again.',
+        'error'
+      );
+    } finally {
+      setPendingFollowIds(previous => {
+        const next = new Set(previous);
+        next.delete(requestKey);
+        return next;
+      });
+    }
+  };
+
+  const toggleSave = async (postId: string) => {
+    if (!authToken) {
+      onShowToast?.(
+        language === 'so' ? 'Gal si aad qoraal u kaydsato.' : 'Sign in to save posts.',
+        'error'
+      );
+      return;
+    }
+    if (savingPostIds.has(postId)) return;
+
+    const currentPost = posts.find(post => post.id === postId);
+    if (!currentPost) return;
+    const wasSaved = !!currentPost.isSaved;
+    const nextSaved = !wasSaved;
+    setSavingPostIds(previous => new Set(previous).add(postId));
+    setPosts(previous => previous.map(post => post.id === postId ? { ...post, isSaved: nextSaved } : post));
+
+    try {
+      const saved = await setPostSaved(postId, nextSaved);
+      setPosts(previous => previous.map(post => post.id === postId ? { ...post, isSaved: saved } : post));
+      const savedPostIds = new Set(savedPostIdsRef.current);
+      if (saved) savedPostIds.add(postId);
+      else savedPostIds.delete(postId);
+      savedPostIdsRef.current = savedPostIds;
+      onShowToast?.(
+        saved
+          ? (language === 'so' ? 'Qoraalka waa la kaydiyay.' : 'Post saved.')
+          : (language === 'so' ? 'Qoraalka waa laga saaray kaydinta.' : 'Post removed from saved posts.'),
+        'success'
+      );
+    } catch (error) {
+      console.error('Error saving post:', error);
+      setPosts(previous => previous.map(post => post.id === postId ? { ...post, isSaved: wasSaved } : post));
+      onShowToast?.(
+        language === 'so' ? 'Qoraalka lama kaydin karin. Mar kale isku day.' : 'Could not save post. Please try again.',
+        'error'
+      );
+    } finally {
+      setSavingPostIds(previous => {
+        const next = new Set(previous);
+        next.delete(postId);
+        return next;
+      });
+    }
   };
 
   // Comment Addition (supports nested replies via parentId)
@@ -762,36 +1018,19 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
     try {
       const comment = await commentOnPost(postId, text, parentId);
-      setPosts(posts.map(p => {
+      setPosts(previous => previous.map(p => {
         if (p.id !== postId) return p;
         const comments = Array.isArray(p.comments) ? [...p.comments, comment] : [comment];
         return { ...p, comments };
       }));
-      setCommentInputs({ ...commentInputs, [postId]: '' });
-      setReplyToComment({ ...replyToComment, [postId]: null });
+      setCommentInputs(previous => ({ ...previous, [postId]: '' }));
+      setReplyToComment(previous => ({ ...previous, [postId]: null }));
     } catch (err) {
       console.error('Error adding comment:', err);
-      // Local fallback
-      setPosts(posts.map(p => {
-        if (p.id === postId) {
-          return {
-            ...p,
-            comments: [
-              ...p.comments,
-              {
-                id: `c-${Date.now()}`,
-                authorId: user?.id,
-                authorName: user ? `${user.first_name} ${user.last_name}` : 'You',
-                authorAvatar: user?.avatar || null,
-                content: text.trim(),
-                created_at: new Date().toISOString()
-              }
-            ]
-          };
-        }
-        return p;
-      }));
-      setCommentInputs({ ...commentInputs, [postId]: '' });
+      onShowToast?.(
+        language === 'so' ? 'Faallada lama dirin. Fadlan mar kale isku day.' : 'Comment was not sent. Please try again.',
+        'error'
+      );
     }
   };
 
@@ -966,8 +1205,181 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
     // Real delivery only — no auto-reply bots. Other user answers themselves via Messenger.
   };
 
+  if (commentsPostId) {
+    const commentsPost = posts.find(post => post.id === commentsPostId);
+
+    return (
+      <div className="max-w-3xl mx-auto w-full min-h-[65vh] px-3 sm:px-4 pb-36 md:pb-20">
+        <header className="sticky top-0 z-20 flex items-center gap-3 bg-[var(--sl-bg)]/95 dark:bg-[var(--sl-bg)]/95 backdrop-blur border-b border-gray-200 dark:border-[var(--sl-border)] py-3">
+          <button
+            type="button"
+            onClick={onCloseComments}
+            aria-label={language === 'so' ? 'Ku noqo qoraalka' : 'Back to post'}
+            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-gray-200 dark:hover:bg-gray-800"
+          >
+            <ArrowLeft size={20} />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-bold text-lg text-gray-900 dark:text-white">{t('comments_title')}</h1>
+            <p className="text-xs text-gray-500 dark:text-gray-400">
+              {commentsPost
+                ? `${commentsPost.comments.length} ${t('comments_title')}`
+                : (language === 'so' ? 'Faallooyinka qoraalka' : 'Post comments')}
+            </p>
+          </div>
+        </header>
+
+        {isLoading && !commentsPost ? (
+          <div className="space-y-3 py-5" aria-label={language === 'so' ? 'Faallooyinka waa la soo rarayaa' : 'Loading comments'}>
+            <div className="h-20 rounded-2xl bg-gray-200 dark:bg-gray-800 animate-pulse" />
+            <div className="h-16 rounded-2xl bg-gray-200 dark:bg-gray-800 animate-pulse" />
+            <div className="h-16 rounded-2xl bg-gray-200 dark:bg-gray-800 animate-pulse" />
+          </div>
+        ) : !commentsPost ? (
+          <div className="my-6 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[var(--sl-bg-card)] p-6 text-center">
+            <p className="text-sm text-gray-600 dark:text-gray-300">
+              {language === 'so' ? 'Qoraalkan lama helin ama hadda lama heli karo.' : 'This post could not be found or is no longer available.'}
+            </p>
+            <button type="button" onClick={onCloseComments} className="mt-4 text-sm font-semibold text-indigo-600 dark:text-indigo-400">
+              {language === 'so' ? 'Ku noqo feed-ka' : 'Back to feed'}
+            </button>
+          </div>
+        ) : (
+          <>
+            <article className="my-4 rounded-2xl border border-gray-200 dark:border-[var(--sl-border)] bg-white dark:bg-[var(--sl-bg-card)] p-4 shadow-sm">
+              <div className="flex items-center gap-3">
+                {renderAuthorAvatar(commentsPost.author.avatar, commentsPost.author.name, 'w-10 h-10')}
+                <div className="min-w-0">
+                  <p className="font-bold text-sm text-gray-900 dark:text-white truncate">{commentsPost.author.name}</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">{formatTimeAgo(commentsPost.created_at)}</p>
+                </div>
+              </div>
+              {commentsPost.content && (
+                <p className="mt-3 text-sm text-gray-800 dark:text-gray-200 whitespace-pre-wrap break-words">
+                  {commentsPost.content}
+                </p>
+              )}
+            </article>
+
+            <section className="rounded-2xl border border-gray-200 dark:border-[var(--sl-border)] bg-white dark:bg-[var(--sl-bg-card)] shadow-sm">
+              <div className="px-4 py-3 border-b border-gray-100 dark:border-gray-800">
+                <h2 className="font-bold text-sm text-gray-900 dark:text-white">{t('comments_title')}</h2>
+              </div>
+              <div className="p-4 space-y-4">
+                {commentsPost.comments.length === 0 ? (
+                  <p className="py-6 text-center text-sm text-gray-500 dark:text-gray-400">
+                    {language === 'so' ? 'Weli faallo lama qorin. Noqo qofka ugu horreeya.' : 'No comments yet. Be the first to comment.'}
+                  </p>
+                ) : (
+                  commentsPost.comments.filter(comment => !comment.parentId).map(comment => (
+                    <div key={comment.id} className="space-y-3">
+                      <div className="flex gap-2.5 items-start">
+                        <button type="button" onClick={() => comment.authorId && onViewProfile?.(comment.authorId)} className="shrink-0">
+                          {renderAuthorAvatar(comment.authorAvatar, comment.authorName, 'w-9 h-9')}
+                        </button>
+                        <div className="min-w-0 flex-1 rounded-2xl bg-[var(--sl-bg)] dark:bg-[#3a3b3c] px-3.5 py-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => comment.authorId && onViewProfile?.(comment.authorId)}
+                              className="font-bold text-sm text-gray-900 dark:text-gray-100 text-left hover:underline"
+                            >
+                              {comment.authorName}
+                            </button>
+                            <span className="shrink-0 text-[11px] text-gray-500 dark:text-gray-400">{formatTimeAgo(comment.created_at)}</span>
+                          </div>
+                          <p className="mt-1 text-sm text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-wrap break-words">
+                            {comment.content}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyToComment({ ...replyToComment, [commentsPost.id]: comment.id });
+                              commentInputRefs.current[commentsPost.id]?.focus();
+                            }}
+                            className="mt-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {language === 'so' ? 'Jawaab' : 'Reply'}
+                          </button>
+                        </div>
+                      </div>
+                      {commentsPost.comments.filter(reply => reply.parentId === comment.id).map(reply => (
+                        <div key={reply.id} className="ml-8 sm:ml-12 flex gap-2.5 items-start">
+                          <button type="button" onClick={() => reply.authorId && onViewProfile?.(reply.authorId)} className="shrink-0">
+                            {renderAuthorAvatar(reply.authorAvatar, reply.authorName, 'w-8 h-8')}
+                          </button>
+                          <div className="min-w-0 flex-1 rounded-2xl bg-gray-50 dark:bg-[#1a2235] px-3.5 py-2 border border-gray-100 dark:border-gray-800">
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => reply.authorId && onViewProfile?.(reply.authorId)}
+                                className="font-bold text-sm text-gray-900 dark:text-gray-100 text-left hover:underline"
+                              >
+                                {reply.authorName}
+                              </button>
+                              <span className="shrink-0 text-[11px] text-gray-500 dark:text-gray-400">{formatTimeAgo(reply.created_at)}</span>
+                            </div>
+                            <p className="mt-1 text-sm text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-wrap break-words">
+                              {reply.content}
+                            </p>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ))
+                )}
+              </div>
+            </section>
+
+            <form
+              onSubmit={event => {
+                event.preventDefault();
+                void handleAddComment(commentsPost.id);
+              }}
+              className="fixed left-0 right-0 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 mx-auto mt-3 w-full max-w-3xl bg-[var(--sl-bg)]/95 dark:bg-[var(--sl-bg)]/95 backdrop-blur border-t border-gray-200 dark:border-[var(--sl-border)] px-3 sm:px-4 py-3 md:sticky md:bottom-0 md:px-0"
+            >
+              {replyToComment[commentsPost.id] && (
+                <div className="flex items-center justify-between gap-2 px-1 pb-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  <span>{language === 'so' ? 'Waxaad u jawaabaysaa faallo' : 'Replying to a comment'}</span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyToComment({ ...replyToComment, [commentsPost.id]: null })}
+                    className="text-gray-500 dark:text-gray-300"
+                  >
+                    {language === 'so' ? 'Ka noqo' : 'Cancel'}
+                  </button>
+                </div>
+              )}
+              <div className="flex items-center gap-2.5">
+                {renderAuthorAvatar(user?.avatar, 'My avatar', 'w-9 h-9')}
+                <input
+                  type="text"
+                  aria-label={t('write_comment')}
+                  placeholder={replyToComment[commentsPost.id]
+                    ? (language === 'so' ? 'Qor jawaabta…' : 'Write a reply…')
+                    : t('write_comment')}
+                  className="min-w-0 flex-1 rounded-full bg-white dark:bg-[#3a3b3c] border border-gray-200 dark:border-gray-700 px-4 py-2.5 text-sm text-gray-900 dark:text-gray-100 placeholder-gray-500 dark:placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  value={commentInputs[commentsPost.id] || ''}
+                  ref={node => { commentInputRefs.current[commentsPost.id] = node; }}
+                  onChange={event => setCommentInputs({ ...commentInputs, [commentsPost.id]: event.target.value })}
+                />
+                <button
+                  type="submit"
+                  aria-label={language === 'so' ? 'Dir faallada' : 'Send comment'}
+                  className="w-10 h-10 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white flex items-center justify-center shrink-0"
+                >
+                  <Send size={17} />
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div id="feed-root-grid" className="feed-root grid grid-cols-1 xl:grid-cols-[280px_minmax(0,680px)_280px] gap-0 sm:gap-4 max-w-[1080px] mx-auto py-0 sm:py-2 px-0 sm:px-2 md:px-3 pb-20 md:pb-3 w-full overflow-x-hidden bg-[var(--sl-bg)] dark:bg-[var(--sl-bg)] isolate">
+    <div id="feed-root-grid" className="feed-root grid grid-cols-1 xl:grid-cols-[280px_minmax(0,680px)_280px] gap-0 sm:gap-4 max-w-[1080px] mx-auto py-0 sm:py-2 px-0 sm:px-2 md:px-3 pb-20 md:pb-3 w-full bg-[var(--sl-bg)] dark:bg-[var(--sl-bg)] isolate">
       
       {/* 1. LEFT SIDEBAR: Nav and Quick Stats (Visible on desktop XL) */}
       <div className="hidden xl:flex flex-col space-y-6">
@@ -978,26 +1390,30 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
               <h4 className="text-sm font-bold text-gray-900 dark:text-white leading-tight">
                 {user?.first_name} {user?.last_name}
               </h4>
-              <p className="text-[10px] text-gray-400 font-mono">@{user?.email?.split('@')?.[0]}</p>
+              <p className="text-[10px] text-gray-500 dark:text-gray-300 font-mono">
+                {getDisplayHandle(user?.username || user?.email?.split('@')?.[0])
+                  ? `@${getDisplayHandle(user?.username || user?.email?.split('@')?.[0])}`
+                  : ''}
+              </p>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs p-2 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl transition-all">
               <span className="text-gray-500 dark:text-gray-400 font-medium flex items-center gap-2">
-                <Users size={14} className="text-indigo-500" /> Followers
+                <Users size={14} className="text-indigo-500" /> {t('profile_followers_count')}
               </span>
               <span className="font-bold text-gray-800 dark:text-white">{Array.isArray((user as any)?.followers) ? (user as any).followers.length : ((user as any)?.followers_count ?? 0)}</span>
             </div>
             <div className="flex items-center justify-between text-xs p-2 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl transition-all">
               <span className="text-gray-500 dark:text-gray-400 font-medium flex items-center gap-2">
-                <Smile size={14} className="text-emerald-500" /> Following
+                <Smile size={14} className="text-emerald-500" /> {t('profile_following_count')}
               </span>
               <span className="font-bold text-gray-800 dark:text-white">{Array.isArray(user?.following) ? user.following.length : (user?.following_count || 0)}</span>
             </div>
             <div className="flex items-center justify-between text-xs p-2 hover:bg-gray-50 dark:hover:bg-gray-800/50 rounded-xl transition-all">
               <span className="text-gray-500 dark:text-gray-400 font-medium flex items-center gap-2">
-                <Eye size={14} className="text-amber-500" /> Profile Views
+                <Eye size={14} className="text-amber-500" /> {t('profile_views')}
               </span>
               <span className="font-bold text-gray-800 dark:text-white">324 kan toddobaadkan</span>
             </div>
@@ -1008,17 +1424,17 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
         <div className="bg-gradient-to-br from-[#121824] to-[#1a2333] border border-gray-800 rounded-2xl p-4 text-white">
           <div className="flex items-center gap-2 mb-2">
             <ShieldCheck size={16} className="text-indigo-400" />
-            <h4 className="text-xs font-bold uppercase tracking-wider">Amniga SomLuul</h4>
+            <h4 className="text-xs font-bold uppercase tracking-wider">{t('security_title')}</h4>
           </div>
           <p className="text-[11px] text-gray-300 leading-relaxed">
-            SomLuul waxay isticmaashaa sirta dhamaadka-ilaa-dhamaadka (End-to-End Encryption) si loo hubiyo in xogtaada iyo wada sheekaysigiinu ay ahaan karaan kuwa gaar ah oo ammaan ah.
+            {t('security_desc')}
           </p>
         </div>
       </div>
 
       {/* 2. MIDDLE CONTENT COLUMN: Composer → Stories → Posts (Facebook order) */}
       <div className="flex flex-col gap-2 sm:gap-4 min-w-0 w-full">
-        
+
         {/* SYSTEM NOTICE (If any) */}
         {systemNotice && (
           <div className="order-0 p-4 bg-amber-500/10 dark:bg-amber-950/20 border border-amber-500/20 dark:border-amber-900/30 rounded-2xl flex items-start gap-3.5 shadow-xs relative overflow-hidden animate-fade-in">
@@ -1027,9 +1443,22 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
               <Megaphone size={17} className="animate-bounce" />
             </div>
             <div className="space-y-1 grow min-w-0">
-              <span className="text-[10px] font-extrabold uppercase tracking-widest text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                📢 Farriin rasmi ah
-              </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-widest text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                  📢 {t('system_notice_title')}
+                </span>
+                {user?.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteSystemNotice}
+                    disabled={isDeletingSystemNotice}
+                    aria-label={t('delete_announcement')}
+                    className="rounded-lg p-1 text-amber-800 hover:bg-amber-500/10 dark:text-amber-200 disabled:opacity-50"
+                  >
+                    <X size={15} />
+                  </button>
+                )}
+              </div>
               <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 leading-relaxed whitespace-pre-line">
                 {systemNotice}
               </p>
@@ -1037,12 +1466,19 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
           </div>
         )}
 
-        {/* STORIES BAR — Premium horizontal stories. order-2 so composer is first */}
+        {/* STORIES BAR — Facebook-style story cards */}
         <div id="stories-wrapper" className="order-2 feed-card bg-white dark:bg-[var(--sl-bg-card)] border border-gray-200/80 dark:border-[var(--sl-border)] rounded-xl sm:rounded-2xl p-2 sm:p-3 shadow-sm">
           <div className="flex gap-2 overflow-x-auto pb-0.5 pt-0.5 scrollbar-none snap-x">
-            {/* 1st Card: Create Story Tile — Facebook "Samey Sheeko" style */}
             <div
               onClick={() => setShowStoryCreator(true)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  setShowStoryCreator(true);
+                }
+              }}
               className="relative w-[112px] h-[200px] sm:w-[112px] sm:h-[200px] rounded-[10px] overflow-hidden shrink-0 cursor-pointer shadow-sm border border-gray-200 dark:border-[var(--sl-border)] group flex flex-col bg-white dark:bg-[var(--sl-bg-card)]"
             >
               <div className="h-[70%] w-full overflow-hidden bg-gray-100 dark:bg-gray-800">
@@ -1081,24 +1517,34 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
               const isVideo = latestItem.mediaType === 'video' || (typeof latestItem.mediaUrl === 'string' && (latestItem.mediaUrl.startsWith('data:video') || latestItem.mediaUrl.includes('.mp4') || latestItem.mediaUrl.includes('.webm') || latestItem.mediaUrl.includes('.mov')));
               return (
                 <div
-                  key={group.authorName}
+                  key={group.authorId || group.authorName}
                   onClick={() => {
                     setActiveStoryGroup(group);
                     setActiveStoryIndex(0);
                   }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      setActiveStoryGroup(group);
+                      setActiveStoryIndex(0);
+                    }
+                  }}
                   className="relative w-[88px] h-[148px] sm:w-[112px] sm:h-[190px] md:w-[120px] md:h-[200px] rounded-[10px] overflow-hidden shrink-0 cursor-pointer shadow-sm group snap-start"
                 >
-                  {/* Story Image/Video as background */}
                   {isVideo ? (
-                    <VideoPlayer
-                      src={latestItem.mediaUrl}
-                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-all duration-500"
-                      autoPlay
-                      loop
-                      muted
-                      controls={false}
-                      playsInline
-                    />
+                    <div className="absolute inset-0 flex items-center justify-center bg-black">
+                      <VideoPlayer
+                        src={latestItem.mediaUrl}
+                        className="absolute inset-0 w-full h-full object-contain"
+                        autoPlay
+                        loop
+                        muted
+                        controls={false}
+                        playsInline
+                      />
+                    </div>
                   ) : (
                     <img
                       src={latestItem.mediaUrl}
@@ -1107,25 +1553,21 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                       referrerPolicy="no-referrer"
                     />
                   )}
-                  
-                  {/* Dark gradient overlay */}
+
                   <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/80 pointer-events-none" />
 
-                  {/* Author Avatar in Top-Left */}
                   <div className="absolute top-2.5 left-2.5 z-10">
                     <div className={`w-8 h-8 rounded-full p-[2px] ${group.hasUnread ? 'bg-indigo-500' : 'bg-gray-400'} shadow-md overflow-hidden`}>
                       {renderAuthorAvatar(group.authorAvatar, group.authorName, "w-full h-full")}
                     </div>
                   </div>
 
-                  {/* Item count badge in Top-Right if user posted multiple stories */}
                   {group.items.length > 1 && (
                     <div className="absolute top-2.5 right-2.5 z-10 bg-[var(--somluul-primary)]/90 text-white text-[10px] font-extrabold px-1.5 py-0.5 rounded-full shadow-md backdrop-blur-xs flex items-center gap-0.5">
                       <span>{group.items.length}</span>
                     </div>
                   )}
 
-                  {/* Author Name at Bottom */}
                   <div className="absolute bottom-2.5 inset-x-2.5 z-10">
                     <p className="text-[11px] font-extrabold text-white truncate shadow-xs">
                       {group.authorName}
@@ -1155,9 +1597,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                 onClick={() => setComposerExpanded(true)}
                 className="grow min-w-0 text-left bg-[var(--sl-bg)] dark:bg-[#3a3b3c] rounded-full px-4 py-2.5 text-[15px] text-[#65676b] dark:text-gray-400 hover:bg-[#e4e6eb] dark:hover:bg-[#4e4f50] transition-colors cursor-text truncate"
               >
-                {language === 'so'
-                  ? `Maxaa maskaxdaada ku jira${user?.first_name ? `, ${user.first_name}` : ''}?`
-                  : `What's on your mind${user?.first_name ? `, ${user.first_name}` : ''}?`}
+                {t('mind_placeholder')}
               </button>
             ) : null}
             {/* Live / Photo / Reel icons — Facebook style on the right of the pill */}
@@ -1194,9 +1634,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
             <div className="mt-3 space-y-3">
               <textarea
                 id="feed-composer-input"
-                placeholder={language === 'so'
-                  ? `Maxaa maskaxdaada ku jira${user?.first_name ? `, ${user.first_name}` : ''}?`
-                  : `What's on your mind${user?.first_name ? `, ${user.first_name}` : ''}?`}
+                placeholder=                {t('mind_placeholder')}
                 rows={3}
                 autoFocus
                 className="w-full bg-transparent border-0 px-1 py-1 text-[16px] text-[#050505] dark:text-[#e4e6eb] placeholder-[#65676b] focus:outline-none focus:ring-0 resize-none min-h-[72px] leading-6"
@@ -1370,6 +1808,28 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                 {language === 'so' ? 'Isku day mar kale' : 'Try again'}
               </button>
             </div>
+          ) : isLoading ? (
+            <div className="space-y-4" role="status" aria-label={language === 'so' ? 'Qoraallada waa la soo rarayaa' : 'Loading posts'}>
+              {[0, 1, 2].map(item => (
+                <div key={item} className="feed-card somluul-feed-skeleton-card p-4">
+                  <div className="flex items-center gap-3">
+                    <div className="sl-skeleton w-11 h-11 rounded-full" />
+                    <div className="flex-1 space-y-2">
+                      <div className="sl-skeleton h-3 w-32" />
+                      <div className="sl-skeleton h-2.5 w-20" />
+                    </div>
+                  </div>
+                  <div className="sl-skeleton h-3 w-4/5 mt-5" />
+                  <div className="sl-skeleton h-3 w-2/5 mt-2" />
+                  <div className="sl-skeleton h-48 sm:h-64 mt-4 rounded-xl" />
+                  <div className="flex gap-3 mt-4">
+                    <div className="sl-skeleton h-8 flex-1 rounded-full" />
+                    <div className="sl-skeleton h-8 flex-1 rounded-full" />
+                    <div className="sl-skeleton h-8 flex-1 rounded-full" />
+                  </div>
+                </div>
+              ))}
+            </div>
           ) : posts.length === 0 ? (
             <div className="feed-card bg-white dark:bg-[var(--sl-bg-card)] border border-gray-200 dark:border-[var(--sl-border)] rounded-xl p-10 text-center space-y-3">
               <MessageSquare size={32} className="text-gray-300 dark:text-gray-600 mx-auto" />
@@ -1387,7 +1847,11 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
             posts.filter(p => !hiddenPostIds.includes(p.id)).map(p => (
               <div
                 key={p.id}
-                className="feed-card bg-white dark:bg-[var(--sl-bg-card)] border border-gray-200/80 dark:border-[var(--sl-border)] rounded-xl sm:rounded-2xl shadow-sm overflow-hidden transition-shadow hover:shadow-md border-b border-gray-200 dark:border-[var(--sl-border)] sm:border-b-0"
+                className={`feed-card bg-white dark:bg-[var(--sl-bg-card)] border border-gray-200/80 dark:border-[var(--sl-border)] rounded-xl sm:rounded-2xl shadow-sm overflow-hidden transition-shadow hover:shadow-md border-b border-gray-200 dark:border-[var(--sl-border)] sm:border-b-0 ${
+                  isVideoSource(p.mediaUrl, p.mediaType) || p.mediaList?.some(item => isVideoSource(item.url, item.mediaType || item.type))
+                    ? 'feed-video-post'
+                    : ''
+                }`}
               >
                 {/* Post Header */}
                 <div className="flex justify-between items-center px-4 pt-3 pb-2">
@@ -1401,14 +1865,28 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                         <span className="font-extrabold text-sm text-gray-900 dark:text-white leading-tight group-hover:underline">
                           {p.author.name}
                         </span>
+                        {authToken && !isOwnPost(p) && (getPostAuthorId(p) || getDisplayHandle(p.author.handle)) && (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              void toggleFollowPostAuthor(p);
+                            }}
+                            disabled={pendingFollowIds.has(getPostAuthorId(p) || p.author.handle || p.id)}
+                            aria-pressed={isFollowingPostAuthor(p) === true}
+                            className="text-[13px] font-bold text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-60"
+                          >
+                            {isFollowingPostAuthor(p) ? t('profile_following') : t('profile_follow')}
+                          </button>
+                        )}
                         {p.author.verified && (
                           <span className="w-4 h-4 rounded-full bg-indigo-500 flex items-center justify-center text-white text-[9px] font-bold shadow-xs" title="Verified Account">✓</span>
                         )}
                       </div>
                       <div className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
-                        {p.author.handle && (
+                        {getDisplayHandle(p.author.handle) && (
                           <>
-                            <span>@{p.author.handle}</span>
+                            <span>@{getDisplayHandle(p.author.handle)}</span>
                             <span>•</span>
                           </>
                         )}
@@ -1476,11 +1954,16 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                         ? 'grid-cols-2' 
                         : 'grid-cols-2 sm:grid-cols-3'
                   }`}>
-                    {p.mediaList.map((item, index) => (
+                    {p.mediaList.map((item, index) => {
+                      const isVideoAttachment = item.type === 'video' || item.mediaType === 'video' ||
+                        (typeof item.url === 'string' && /\.(mp4|webm|mov|mkv|avi)(\?|$)/i.test(item.url));
+                      return (
                       <div 
                         key={index} 
-                        className={`relative overflow-hidden border border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-950 flex items-center justify-center ${
-                          p.mediaList!.length === 1 ? 'max-h-[380px] rounded-xl' : 'aspect-square rounded-lg'
+                        className={`relative w-full overflow-hidden border border-gray-100 dark:border-gray-800 bg-black flex items-center justify-center ${
+                          p.mediaList!.length === 1
+                            ? `${isVideoAttachment ? 'aspect-[4/5] md:aspect-video max-h-[85vh]' : 'max-h-[70vh]'} rounded-xl`
+                            : 'aspect-square rounded-lg'
                         }`}
                       >
                         {(item.type === 'image' || item.mediaType === 'image' || ((!item.type && !item.mediaType) && !(typeof item.url === 'string' && /\.(mp4|webm|mov|mkv|avi)(\?|$)/i.test(item.url)))) && (
@@ -1488,21 +1971,32 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                             src={item.url}
                             alt="Attachment"
                             onClick={() => setPreviewMediaModal({ url: item.url, type: 'image', title: p.content })}
-                            className="w-full h-full object-cover hover:scale-102 transition-all duration-350 cursor-pointer"
+                            className={`w-full object-contain cursor-pointer ${p.mediaList!.length === 1 ? 'max-h-[70vh]' : 'h-full'}`}
                             referrerPolicy="no-referrer"
                           />
                         )}
-                        {(item.type === 'video' || item.mediaType === 'video' || (typeof item.url === 'string' && /\.(mp4|webm|mov|mkv)(\?|$)/i.test(item.url))) && (
+                        {isVideoAttachment && (
                           <div className="w-full h-full bg-black flex items-center justify-center relative">
                             <VideoPlayer 
                               src={item.url} 
-                              controls 
-                              className="w-full max-h-[380px] rounded-lg object-contain cursor-pointer" 
-                              playsInline 
-                              muted={false}
-                              preload="metadata"
+                              controls={false}
+                              maxHeight="85vh"
+                              objectFit="cover"
+                              className="h-full w-full rounded-lg object-cover"
                               autoPlayOnView
+                              playsInline 
+                              preload="metadata"
                             />
+                            <button
+                              type="button"
+                              aria-label={language === 'so' ? 'Daawo muuqaalka' : 'Watch video'}
+                              onClick={() => openFeedVideo(p, item.url, index)}
+                              className="absolute inset-0 z-10 cursor-pointer"
+                            >
+                              <span className="absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/65 text-white shadow-lg ring-1 ring-white/40">
+                                <Maximize2 size={17} />
+                              </span>
+                            </button>
                           </div>
                         )}
                         {item.type === 'audio' && (
@@ -1512,7 +2006,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                           </div>
                         )}
                       </div>
-                    ))}
+                    )})}
                   </div>
                 ) : (
                   <>
@@ -1522,15 +2016,27 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
                       if (isVideoUrl && p.mediaUrl) {
                         return (
-                          <div className="rounded-xl overflow-hidden mb-4 border border-gray-100 dark:border-gray-800/40 bg-black max-h-[420px] flex items-center justify-center shadow-inner relative">
+                          <div className="w-full rounded-xl overflow-hidden mb-4 border border-gray-100 dark:border-gray-800/40 bg-black aspect-[4/5] md:aspect-video max-h-[85vh] flex items-center justify-center shadow-inner relative">
                             <VideoPlayer 
                               src={p.mediaUrl} 
-                              controls 
-                              className="w-full max-h-[420px] rounded-xl object-contain cursor-pointer" 
+                              controls={false}
+                              maxHeight="85vh"
+                              objectFit="cover"
+                              className="h-full w-full rounded-xl object-cover"
+                              autoPlayOnView
                               playsInline 
                               preload="metadata"
-                              autoPlayOnView
                             />
+                            <button
+                              type="button"
+                              aria-label={language === 'so' ? 'Daawo muuqaalka' : 'Watch video'}
+                              onClick={() => openFeedVideo(p, p.mediaUrl!, -1)}
+                              className="absolute inset-0 z-10 cursor-pointer"
+                            >
+                              <span className="absolute bottom-3 right-3 flex h-9 w-9 items-center justify-center rounded-full bg-black/65 text-white shadow-lg ring-1 ring-white/40">
+                                <Maximize2 size={17} />
+                              </span>
+                            </button>
                           </div>
                         );
                       }
@@ -1555,12 +2061,12 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                         return (
                           <div
                             onClick={() => setPreviewMediaModal({ url: p.mediaUrl, type: 'image', title: p.content })}
-                            className="rounded-xl overflow-hidden mb-4 border border-gray-100 dark:border-gray-800/40 bg-gray-50 dark:bg-gray-900 cursor-pointer hover:opacity-95 transition-opacity"
+                            className="w-full flex items-center justify-center rounded-xl overflow-hidden mb-4 border border-gray-100 dark:border-gray-800/40 bg-black cursor-pointer hover:opacity-95 transition-opacity"
                           >
                             <img
                               src={p.mediaUrl}
                               alt=""
-                              className="w-full max-h-[350px] object-cover hover:scale-101 transition-all duration-500 cursor-pointer"
+                              className="w-full max-h-[70vh] object-contain cursor-pointer"
                               referrerPolicy="no-referrer"
                               onError={(e) => {
                                 const el = e.currentTarget;
@@ -1594,16 +2100,32 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
 
                 {/* Post Stats Counters */}
                 <div className="flex justify-between items-center text-[13px] text-[#65676b] dark:text-[#b0b3b8] px-4 py-2.5 border-t border-gray-100 dark:border-[var(--sl-border)]">
-                  <div className="flex items-center gap-1">
-                    <div className="flex -space-x-1">
-                      <span className="w-4 h-4 rounded-full bg-indigo-500 flex items-center justify-center text-white text-[8px] font-bold border border-white dark:border-gray-900">👍</span>
-                      <span className="w-4 h-4 rounded-full bg-red-500 flex items-center justify-center text-white text-[8px] font-bold border border-white dark:border-gray-900">❤️</span>
-                    </div>
-                    <span className="text-[13px] text-[#65676b] dark:text-[#b0b3b8] ml-1.5 hover:underline cursor-pointer">{p.likes}</span>
-                  </div>
+                  {(() => {
+                    const activeReactions = (Object.keys(REACTION_META) as ReactionKind[])
+                      .filter(kind => (p.reactions?.[kind]?.length || 0) > 0)
+                      .slice(0, 3);
+                    const visibleReactions = activeReactions.length ? activeReactions : (p.likes > 0 ? ['like' as ReactionKind] : []);
+                    return p.likes > 0 ? (
+                      <div className="flex items-center gap-1" aria-label={`${p.likes} reactions`}>
+                        <div className="flex -space-x-1">
+                          {visibleReactions.map(kind => (
+                            <span
+                              key={kind}
+                              className={`w-4 h-4 rounded-full ${kind === 'like' ? 'bg-blue-500' : kind === 'love' ? 'bg-red-500' : 'bg-amber-500'} flex items-center justify-center text-white text-[8px] font-bold border border-white dark:border-gray-900`}
+                            >
+                              {REACTION_META[kind].emoji}
+                            </span>
+                          ))}
+                        </div>
+                        <span className="text-[13px] text-[#65676b] dark:text-[#b0b3b8] ml-1.5">{p.likes}</span>
+                      </div>
+                    ) : <span />;
+                  })()}
                   <div className="flex gap-3 text-[13px] text-[#65676b] dark:text-[#b0b3b8]">
-                    <span className="hover:underline cursor-pointer">{p.comments.length} comments</span>
-                    <span className="hover:underline cursor-pointer">{p.shares} shares</span>
+                    <button type="button" onClick={() => openComments(p.id)} className="hover:underline">
+                      {p.comments.length} {t('comments_title')}
+                    </button>
+                    <span>{p.shares} {language === 'so' ? 'wadaag' : 'shares'}</span>
                   </div>
                 </div>
 
@@ -1625,135 +2147,72 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                         ))}
                       </div>
                     )}
+                    <div className="flex items-stretch">
                     <button
                       type="button"
                       onClick={() => toggleLike(p.id, ((p as any).myReaction as ReactionKind) || 'like')}
                       onContextMenu={(e) => { e.preventDefault(); setReactionPickerFor(reactionPickerFor === p.id ? null : p.id); }}
-                      onMouseEnter={() => { /* long-press alternative on desktop via double-click area */ }}
-                      className={`w-full flex items-center justify-center gap-1.5 py-2.5 text-[13px] font-semibold rounded-lg transition-colors ${
+                      className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 text-[13px] font-semibold rounded-lg transition-colors ${
                         (p as any).myReaction
                           ? REACTION_META[((p as any).myReaction as ReactionKind)]?.color + ' bg-[var(--sl-bg)] dark:bg-[#3a3b3c]'
                           : 'text-[#65676b] dark:text-[#b0b3b8] hover:bg-[var(--sl-bg)] dark:hover:bg-[#3a3b3c]'
                       }`}
                     >
-                      <span className="text-base leading-none">
-                        {(p as any).myReaction ? REACTION_META[(p as any).myReaction as ReactionKind]?.emoji : '👍'}
-                      </span>
-                      <span>{(p as any).myReaction ? REACTION_META[(p as any).myReaction as ReactionKind]?.label : 'Like'}</span>
+                      {(p as any).myReaction && (p as any).myReaction !== 'like'
+                        ? <span className="text-base leading-none">{REACTION_META[(p as any).myReaction as ReactionKind]?.emoji}</span>
+                        : <ThumbsUp size={17} fill={(p as any).myReaction === 'like' ? 'currentColor' : 'none'} />}
+                      <span>{(p as any).myReaction ? REACTION_META[(p as any).myReaction as ReactionKind]?.label : t('like')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setReactionPickerFor(reactionPickerFor === p.id ? null : p.id)}
-                      className="absolute -top-1 right-0 text-[10px] text-gray-400 px-1"
+                      aria-label={language === 'so' ? 'Dooro falcelin' : 'Choose a reaction'}
+                      className="px-2 text-[#65676b] dark:text-[#b0b3b8] hover:bg-[var(--sl-bg)] dark:hover:bg-[#3a3b3c] rounded-lg"
                       title="More reactions"
                     >
                       ▾
                     </button>
+                    </div>
                   </div>
 
                   <button
+                    type="button"
                     onClick={() => {
-                      if (onShowToast) onShowToast('Muuqaalka faallada waa uu furan yahay!', 'success');
+                      openComments(p.id);
                     }}
                     className="flex items-center justify-center gap-1.5 grow py-2.5 text-[13px] font-semibold text-[#65676b] dark:text-[#b0b3b8] hover:bg-[var(--sl-bg)] dark:hover:bg-[#3a3b3c] rounded-lg transition-colors"
                   >
                     <MessageCircle size={16} />
-                    <span>Comment</span>
+                    <span>{t('comment')}</span>
                   </button>
 
                   <button
+                    type="button"
                     onClick={() => triggerSharePost(p)}
                     className="flex items-center justify-center gap-1.5 grow py-2.5 text-[13px] font-semibold text-[#65676b] dark:text-[#b0b3b8] hover:bg-[var(--sl-bg)] dark:hover:bg-[#3a3b3c] rounded-lg transition-colors"
                   >
                     <Share2 size={16} />
-                    <span>Share</span>
+                    <span>{t('share')}</span>
                   </button>
 
                   <button
-                    onClick={() => toggleSave(p.id)}
-                    className={`flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl transition-all ${p.isSaved ? 'text-amber-500 bg-amber-50/20' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'}`}
-                    title="Kaydi qoraalkan"
+                    type="button"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void toggleSave(p.id);
+                    }}
+                    disabled={savingPostIds.has(p.id)}
+                    aria-label={p.isSaved
+                      ? (language === 'so' ? 'Ka saar qoraalka kaydsan' : 'Remove saved post')
+                      : (language === 'so' ? 'Kaydi qoraalkan' : 'Save post')}
+                    aria-pressed={!!p.isSaved}
+                    className={`flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium rounded-xl transition-all disabled:opacity-60 ${p.isSaved ? 'text-amber-500 bg-amber-50/20' : 'text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800'}`}
+                    title={p.isSaved
+                      ? (language === 'so' ? 'Ka saar qoraalka kaydsan' : 'Remove saved post')
+                      : (language === 'so' ? 'Kaydi qoraalkan' : 'Save post')}
                   >
                     <Bookmark size={15} fill={p.isSaved ? 'currentColor' : 'none'} />
                   </button>
-                </div>
-
-                {/* Nested Comments List */}
-                {p.comments.length > 0 && (
-                  <div className="space-y-2.5 mb-3 max-h-[280px] overflow-y-auto px-4 pr-2 scrollbar-thin">
-                    {p.comments.filter((c: any) => !c.parentId).map((c: any) => (
-                      <div key={c.id} className="space-y-2">
-                        <div className="flex gap-2.5 text-xs items-start">
-                          <button type="button" onClick={() => c.authorId && onViewProfile?.(c.authorId)} className="shrink-0">
-                            {renderAuthorAvatar(c.authorAvatar, c.authorName, "w-8 h-8")}
-                          </button>
-                          <div className="bg-[var(--sl-bg)] dark:bg-[#3a3b3c] rounded-2xl px-3 py-2 grow border-0">
-                            <div className="flex justify-between items-center mb-0.5 gap-2">
-                              <button type="button" onClick={() => c.authorId && onViewProfile?.(c.authorId)} className="font-extrabold text-gray-800 dark:text-gray-200 hover:underline text-left">
-                                {c.authorName}
-                              </button>
-                              <span className="text-[9px] text-gray-400 shrink-0">{formatTimeAgo(c.created_at)}</span>
-                            </div>
-                            <p className="text-gray-600 dark:text-gray-300 leading-relaxed whitespace-pre-wrap">{c.content}</p>
-                            <button
-                              type="button"
-                              onClick={() => setReplyToComment({ ...replyToComment, [p.id]: c.id })}
-                              className="mt-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
-                            >
-                              Reply
-                            </button>
-                          </div>
-                        </div>
-                        {/* Replies */}
-                        {p.comments.filter((r: any) => r.parentId === c.id).map((r: any) => (
-                          <div key={r.id} className="flex gap-2.5 text-xs items-start ml-10">
-                            <button type="button" onClick={() => r.authorId && onViewProfile?.(r.authorId)} className="shrink-0">
-                              {renderAuthorAvatar(r.authorAvatar, r.authorName, "w-7 h-7")}
-                            </button>
-                            <div className="bg-gray-50/80 dark:bg-[#1a2235] rounded-2xl px-3 py-1.5 grow border border-gray-100 dark:border-gray-800/30">
-                              <div className="flex justify-between items-center mb-0.5 gap-2">
-                                <button type="button" onClick={() => r.authorId && onViewProfile?.(r.authorId)} className="font-bold text-gray-800 dark:text-gray-200 hover:underline text-left">
-                                  {r.authorName}
-                                </button>
-                                <span className="text-[9px] text-gray-400 shrink-0">{formatTimeAgo(r.created_at)}</span>
-                              </div>
-                              <p className="text-gray-600 dark:text-gray-300 leading-relaxed whitespace-pre-wrap">{r.content}</p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Add Comment / Reply Input Bar */}
-                <div className="flex gap-2.5 pt-1 pb-3 px-4 flex-col">
-                  {replyToComment[p.id] && (
-                    <div className="flex items-center justify-between text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold px-1">
-                      <span>Replying to comment…</span>
-                      <button type="button" onClick={() => setReplyToComment({ ...replyToComment, [p.id]: null })} className="text-gray-400 hover:text-gray-600">Cancel</button>
-                    </div>
-                  )}
-                  <div className="flex gap-2.5">
-                    {renderAuthorAvatar(user?.avatar, 'My avatar', 'w-8 h-8')}
-                    <div className="relative grow">
-                      <input
-                        type="text"
-                        placeholder={replyToComment[p.id] ? 'Write a reply…' : t('write_comment')}
-                        className="w-full text-[13px] bg-[var(--sl-bg)] dark:bg-[#3a3b3c] border-0 rounded-full pl-3.5 pr-10 py-2 text-gray-900 dark:text-[#e4e6eb] placeholder-gray-500 focus:outline-none focus:ring-0"
-                        value={commentInputs[p.id] || ''}
-                        onChange={(e) => setCommentInputs({ ...commentInputs, [p.id]: e.target.value })}
-                        onKeyDown={(e) => e.key === 'Enter' && handleAddComment(p.id)}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleAddComment(p.id)}
-                        className="absolute right-2.5 top-1.5 p-1 text-indigo-500 hover:text-indigo-700 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-full transition-all"
-                      >
-                        <Send size={14} />
-                      </button>
-                    </div>
-                  </div>
                 </div>
 
               </div>
@@ -1772,7 +2231,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
               <div className="flex items-center gap-2">
                 <HardDrive size={16} className="text-indigo-500" />
                 <h3 className="text-xs font-bold text-gray-800 dark:text-gray-200 uppercase tracking-widest">
-                  Cloud Files
+                  {t('nav_storage')}
                 </h3>
               </div>
               {onGoToStorage && (
@@ -1780,7 +2239,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                   onClick={onGoToStorage}
                   className="text-[10px] text-indigo-500 hover:text-indigo-600 font-extrabold uppercase hover:underline"
                 >
-                  Go to Cloud
+                  {t('nav_storage')}
                 </button>
               )}
             </div>
@@ -1833,8 +2292,8 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
         {/* REAL-LOOKING SOMALI SPONSORS (ADS) */}
         <div className="bg-white dark:bg-[var(--sl-bg-card)] border border-gray-150 dark:border-gray-800/80 rounded-2xl p-4 shadow-sm space-y-3">
           <div className="flex justify-between items-center border-b border-gray-100 dark:border-gray-800 pb-2">
-            <span className="text-[10px] font-extrabold text-gray-400 uppercase tracking-widest">Sponsored Ads</span>
-            <span className="text-[9px] text-gray-400 font-medium">Verified Ad Network</span>
+            <span className="text-[10px] font-extrabold text-gray-400 uppercase tracking-widest">{t('sponsored_ads_title')}</span>
+            <span className="text-[9px] text-gray-400 font-medium">{t('verified_ad_network')}</span>
           </div>
 
           <div className="space-y-4">
@@ -1846,10 +2305,10 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                   alt="Dahabshiil Money Transfer"
                   className="w-full h-full object-cover group-hover:scale-103 transition-all duration-500"
                 />
-                <div className="absolute top-2 left-2 bg-black/70 text-white text-[8px] font-extrabold px-1.5 py-0.5 rounded">FAST PAY</div>
+                <div className="absolute top-2 left-2 bg-black/70 text-white text-[8px] font-extrabold px-1.5 py-0.5 rounded">{t('ad_fast_pay')}</div>
               </div>
               <h4 className="text-xs font-bold text-gray-800 dark:text-gray-200 leading-tight">Dahabshiil Money Transfer</h4>
-              <p className="text-[10px] text-gray-400 mt-0.5 leading-snug">U dir lacag dalkaaga si ka sahlan sidii hore. Qiime jaban iyo amaan 100% ah.</p>
+              <p className="text-[10px] text-gray-400 mt-0.5 leading-snug">{t('ad_transfer_desc')}</p>
             </div>
 
             {/* SomLuul Premium Pro */}
@@ -1860,10 +2319,10 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                   alt="SomLuul Storage Pro"
                   className="w-full h-full object-cover group-hover:scale-103 transition-all duration-500"
                 />
-                <div className="absolute top-2 left-2 bg-[var(--somluul-primary)] text-white text-[8px] font-extrabold px-1.5 py-0.5 rounded">OFFER</div>
+                <div className="absolute top-2 left-2 bg-[var(--somluul-primary)] text-white text-[8px] font-extrabold px-1.5 py-0.5 rounded">{t('ad_offer')}</div>
               </div>
               <h4 className="text-xs font-bold text-gray-800 dark:text-gray-200 leading-tight">SomLuul Unlimited Cloud Storage</h4>
-              <p className="text-[10px] text-gray-400 mt-0.5 leading-snug">Kor u qaad xisaabtaada ilaa 100GB oo Cloud ah oo gabi ahaanba sugan oo bilaash ah maanta!</p>
+              <p className="text-[10px] text-gray-400 mt-0.5 leading-snug">{t('ad_storage_desc')}</p>
             </div>
           </div>
         </div>
@@ -1873,15 +2332,15 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
           <div className="flex justify-between items-center border-b border-gray-100 dark:border-gray-800 pb-2">
             <h3 className="text-xs font-extrabold text-gray-800 dark:text-gray-200 uppercase tracking-widest flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse" />
-              Contacts Online
+              {t('contacts_online_title')}
             </h3>
             <span className="text-[10px] bg-green-500/10 text-green-600 dark:text-green-400 font-bold px-1.5 py-0.5 rounded">
-              5 Active
+              5 {t('contacts_active')}
             </span>
           </div>
 
           <p className="text-[10px] text-gray-450 dark:text-gray-400 leading-relaxed">
-            Guji mid kasta oo ka mid ah asxaabta si aad u bilowdo wada hadal Messenger ah!
+            {t('contacts_online_desc')}
           </p>
 
           <div className="space-y-2.5">
@@ -1897,7 +2356,7 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
                     e.stopPropagation();
                     if (onViewProfile) onViewProfile(contact.id);
                   }}
-                  title="Eeg Profile-ka"
+                  title={t('view_profile')}
                 >
                   <img
                     src={contact.avatar}
@@ -2258,22 +2717,47 @@ export const FeedSection: React.FC<FeedSectionProps> = ({
       {/* Full-Screen Media Lightbox Preview Modal */}
       {previewMediaModal && (
         <div
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 backdrop-blur-md animate-fadeIn"
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-2 backdrop-blur-md animate-fadeIn"
           onClick={() => setPreviewMediaModal(null)}
         >
-          <div className="relative max-w-4xl max-h-[90vh] flex flex-col items-center justify-center" onClick={(e) => e.stopPropagation()}>
+          <div className="relative flex w-full max-w-[96vw] max-h-[90vh] flex-col items-center justify-center" onClick={(e) => e.stopPropagation()}>
             <button
+              type="button"
               onClick={() => setPreviewMediaModal(null)}
-              className="absolute -top-10 right-0 text-white hover:text-gray-300 p-2 text-sm font-bold flex items-center gap-1 bg-black/50 rounded-full px-3"
+              className="absolute -top-12 right-0 z-30 text-white hover:text-gray-300 p-2 text-sm font-bold flex items-center gap-1 bg-black/50 rounded-full px-3"
             >
               <X size={18} />
               <span>{language === 'so' ? 'Xir' : 'Close'}</span>
             </button>
 
             {previewMediaModal.type === 'video' || previewMediaModal.url.includes('.mp4') || previewMediaModal.url.startsWith('data:video') ? (
-              <VideoPlayer src={previewMediaModal.url} controls autoPlay className="max-w-full max-h-[80vh] rounded-2xl shadow-2xl" />
+              <>
+                <VideoPlayer src={previewMediaModal.url} controls autoPlay playsInline maxHeight="90vh" className="max-w-[96vw] max-h-[90vh] object-contain rounded-2xl shadow-2xl" />
+                {typeof previewMediaModal.videoIndex === 'number' && previewMediaModal.videoIndex >= 0 && feedVideoItems.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label={language === 'so' ? 'Muuqaalkii hore' : 'Previous video'}
+                      disabled={previewMediaModal.videoIndex === 0}
+                      onClick={() => navigateFeedVideo(-1)}
+                      className="absolute left-2 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/65 text-white shadow-lg ring-1 ring-white/30 disabled:opacity-40"
+                    >
+                      <ChevronLeft size={25} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={language === 'so' ? 'Muuqaalka xiga' : 'Next video'}
+                      disabled={previewMediaModal.videoIndex >= feedVideoItems.length - 1}
+                      onClick={() => navigateFeedVideo(1)}
+                      className="absolute right-2 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/65 text-white shadow-lg ring-1 ring-white/30 disabled:opacity-40"
+                    >
+                      <ChevronRight size={25} />
+                    </button>
+                  </>
+                )}
+              </>
             ) : (
-              <img src={previewMediaModal.url} alt="Media preview" className="max-w-full max-h-[80vh] object-contain rounded-2xl shadow-2xl" />
+              <img src={previewMediaModal.url} alt="Media preview" className="max-w-[90vw] max-h-[80vh] object-contain rounded-2xl shadow-2xl" />
             )}
 
             {previewMediaModal.title && (

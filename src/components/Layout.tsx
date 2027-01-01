@@ -8,7 +8,7 @@ import {
   RefreshCw, CheckCircle2, ShieldCheck, Mail, Edit3, Save, AlertCircle, Download,
   Globe, Compass, ShoppingBag, Flag, DollarSign, HelpCircle, ChevronDown,
   Crown, Megaphone, Search, Home, Tv, Users, Bell, Grid, Clock, ChevronUp, Settings,
-  MoreHorizontal, Plus
+  MoreHorizontal, Plus, Clapperboard, UserRound
 } from 'lucide-react';
 import { Profile } from '../types';
 import { useTheme } from './ThemeContext';
@@ -22,7 +22,7 @@ import {
   notifyNewMessage,
 } from '../lib/browserNotify';
 
-export type ActiveTabType = 'feed' | 'messenger' | 'marketplace' | 'monetization' | 'live' | 'reels' | 'groups' | 'pages' | 'user_storage' | 'apps_download' | 'platform_center' | 'admin_center' | 'profile' | 'landing';
+export type ActiveTabType = 'feed' | 'messenger' | 'marketplace' | 'monetization' | 'live' | 'reels' | 'friends' | 'groups' | 'notifications' | 'pages' | 'user_storage' | 'apps_download' | 'platform_center' | 'admin_center' | 'profile' | 'landing';
 
 interface LayoutProps {
   user: Profile;
@@ -52,6 +52,23 @@ export const Layout: React.FC<LayoutProps> = ({
   
   // Mobile drawer trigger
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isBottomNavVisible, setIsBottomNavVisible] = useState(true);
+
+  useEffect(() => {
+    let previousScrollY = window.scrollY;
+    const handleScroll = () => {
+      const currentScrollY = window.scrollY;
+      if (currentScrollY <= 24 || currentScrollY < previousScrollY - 6) {
+        setIsBottomNavVisible(true);
+      } else if (currentScrollY > previousScrollY + 6) {
+        setIsBottomNavVisible(false);
+      }
+      previousScrollY = currentScrollY;
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   // User Search States
   const [searchQuery, setSearchQuery] = useState('');
@@ -175,12 +192,14 @@ export const Layout: React.FC<LayoutProps> = ({
 
   // Real notifications state & operations
   const [notifications, setNotifications] = useState<any[]>([]);
+  const unreadNotificationCount = notifications.filter(notification => !(notification.read ?? notification.isRead)).length;
   const [showNotiMenu, setShowNotiMenu] = useState(false);
   const [showMessengerMenu, setShowMessengerMenu] = useState(false);
   const [messengerSearchQuery, setMessengerSearchQuery] = useState('');
   const [messengerActiveTab, setMessengerActiveTab] = useState<'all' | 'unread' | 'groups' | 'communities'>('all');
 
   const knownNotiIdsRef = React.useRef<Set<string>>(new Set());
+  const hasLoadedNotificationsRef = React.useRef(false);
   const [soundMuted, setSoundMuted] = useState(isNotificationSoundMuted());
 
   const fetchNotifications = () => {
@@ -189,11 +208,11 @@ export const Layout: React.FC<LayoutProps> = ({
         headers: { Authorization: `Bearer ${authToken}` }
       })
       .then(res => {
-        const list = res.data || [];
+        const list = Array.isArray(res.data) ? res.data.filter((notification: any) => notification && typeof notification === 'object') : [];
         // Play sound + OS notification for brand-new unread items
-        if (knownNotiIdsRef.current.size > 0) {
+        if (hasLoadedNotificationsRef.current) {
           list.forEach((n: any) => {
-            if (!n.read && n.id && !knownNotiIdsRef.current.has(n.id)) {
+            if (!(n.read ?? n.isRead) && n.id && !knownNotiIdsRef.current.has(n.id)) {
               playNotifByType(n.type || 'system');
               // System tray / lock-screen style notification (works in background tab)
               const typ = (n.type || '').toLowerCase();
@@ -209,13 +228,17 @@ export const Layout: React.FC<LayoutProps> = ({
                   title: n.title || 'SomLuul',
                   body: n.body || '',
                   tag: n.id,
-                  data: { type: n.type, url: '/?tab=messenger' },
+                  data: {
+                    type: n.type,
+                    url: String(n.type || '').startsWith('friend_') ? '/?tab=friends' : '/?tab=messenger',
+                  },
                 });
               }
             }
           });
         }
         knownNotiIdsRef.current = new Set(list.map((n: any) => n.id).filter(Boolean));
+        hasLoadedNotificationsRef.current = true;
         setNotifications(list);
       })
       .catch(_err => {});
@@ -223,6 +246,8 @@ export const Layout: React.FC<LayoutProps> = ({
   };
 
   useEffect(() => {
+    knownNotiIdsRef.current = new Set();
+    hasLoadedNotificationsRef.current = false;
     // Ask once for OS notification permission (required for background alerts)
     ensureNotificationPermission().catch(() => {});
     fetchNotifications();
@@ -233,10 +258,13 @@ export const Layout: React.FC<LayoutProps> = ({
     const onVis = () => {
       if (document.visibilityState === 'visible') fetchNotifications();
     };
+    const onNotificationsChanged = () => fetchNotifications();
     document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('somluul:notifications-changed', onNotificationsChanged);
     return () => {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('somluul:notifications-changed', onNotificationsChanged);
     };
   }, [authToken]);
 
@@ -246,7 +274,8 @@ export const Layout: React.FC<LayoutProps> = ({
       await axios.post(`/api/notifications/${id}/read`, {}, {
         headers: { Authorization: `Bearer ${authToken}` }
       });
-      setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true } : n));
+      setNotifications(prev => prev.map(n => n.id === id ? { ...n, read: true, isRead: true } : n));
+      window.dispatchEvent(new Event('somluul:notifications-changed'));
     } catch (err) {
       console.error('Error marking notification as read:', err);
     }
@@ -258,7 +287,8 @@ export const Layout: React.FC<LayoutProps> = ({
       await axios.post('/api/notifications/read-all', {}, {
         headers: { Authorization: `Bearer ${authToken}` }
       });
-      setNotifications(prev => prev.map(n => ({ ...n, read: true })));
+      setNotifications(prev => prev.map(n => ({ ...n, read: true, isRead: true })));
+      window.dispatchEvent(new Event('somluul:notifications-changed'));
       onShowToast('Dhammaan ogeysiisyada waa la akhriyay!', 'success');
     } catch (err) {
       console.error('Error marking all as read:', err);
@@ -272,6 +302,7 @@ export const Layout: React.FC<LayoutProps> = ({
         headers: { Authorization: `Bearer ${authToken}` }
       });
       setNotifications([]);
+      window.dispatchEvent(new Event('somluul:notifications-changed'));
       onShowToast('Dhammaan ogeysiisyada waa la tirtiray!', 'success');
     } catch (err) {
       console.error('Error clearing notifications:', err);
@@ -415,12 +446,18 @@ export const Layout: React.FC<LayoutProps> = ({
   };
 
   const currentLang = SUPPORTED_LANGUAGES.find(l => l.code === language) || SUPPORTED_LANGUAGES[0];
+  const mobileHeaderTitle: Partial<Record<ActiveTabType, string>> = {
+    reels: 'Reels',
+    friends: language === 'so' ? 'Saaxiibbo' : 'Friends',
+    groups: t('groups'),
+    notifications: language === 'so' ? 'Ogeysiisyo' : 'Notifications',
+  };
 
   return (
-    <div id="layout-root" className="min-h-screen flex flex-col bg-[var(--sl-bg)] text-[var(--sl-text)] transition-colors duration-300 animate-fade-in w-full max-w-full overflow-x-hidden" style={{ direction: isRtl ? 'rtl' : 'ltr' }}>
+    <div id="layout-root" className="h-screen h-[100dvh] min-h-0 flex flex-col bg-[var(--sl-bg)] text-[var(--sl-text)] transition-colors duration-300 animate-fade-in w-full max-w-full overflow-hidden" style={{ direction: isRtl ? 'rtl' : 'ltr' }}>
       
       {/* 1. TOP HEADER — Premium SomLuul navbar */}
-      <header className="h-12 sm:h-14 bg-[var(--sl-bg-elevated)]/98 backdrop-blur-xl border-b border-[var(--sl-border)] flex items-center justify-between gap-1 px-2 sm:px-4 shrink-0 transition-colors duration-300 sticky top-0 z-45 w-full max-w-full overflow-visible">
+      <header className={`h-12 sm:h-14 bg-[var(--sl-bg-elevated)]/98 backdrop-blur-xl border-b border-[var(--sl-border)] flex items-center justify-between gap-1 px-2 sm:px-4 shrink-0 transition-colors duration-300 sticky top-0 z-45 w-full max-w-full overflow-visible ${activeTab === 'messenger' ? 'hidden' : ''}`}>
         
         {/* Left Side: Brand Logo & Search */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0">
@@ -443,8 +480,12 @@ export const Layout: React.FC<LayoutProps> = ({
               className="flex items-center cursor-pointer group shrink-0"
               title="SomLuul Home"
             >
-              <span className="md:hidden text-lg font-extrabold leading-none tracking-tight select-none sl-gradient-text max-w-[88px] truncate">
-                {appName || 'SomLuul'}
+              <span className="md:hidden">
+                {mobileHeaderTitle[activeTab] ? (
+                  <span className="text-xl font-bold tracking-tight text-[var(--sl-text)]">{mobileHeaderTitle[activeTab]}</span>
+                ) : (
+                  <SomLuulLogo variant="symbol" size={38} className="drop-shadow-[0_0_12px_rgba(56,189,248,0.55)]" />
+                )}
               </span>
               <span className="hidden md:inline-flex">
                 <SomLuulLogo 
@@ -466,7 +507,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onFocus={handleSearchFocus}
                 onBlur={() => setTimeout(() => setSearchFocused(false), 200)}
-                placeholder={language === 'so' ? 'Raadi...' : (language === 'ar' ? 'بحث...' : (language === 'fr' ? 'Rechercher...' : (language === 'es' ? 'Buscar...' : 'Search...')))}
+                placeholder={t('search_global')}
                 className="bg-transparent text-[11px] sm:text-xs w-full focus:outline-none border-none text-gray-850 dark:text-white font-medium placeholder-gray-400 min-w-0"
               />
               {searchQuery && (
@@ -581,10 +622,10 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="hidden md:flex items-center h-full max-w-md lg:max-w-xl grow justify-center gap-0 overflow-x-auto no-scrollbar">
           {[
             { id: 'feed', icon: Home, label: t('nav_feed'), show: 'always' },
-            { id: 'live', icon: Tv, label: 'Live', show: 'always' },
-            { id: 'landing', icon: Globe, label: 'Qeybta Web-ka', show: 'lg' },
+            { id: 'live', icon: Tv, label: t('nav_live'), show: 'always' },
+            { id: 'landing', icon: Globe, label: t('nav_website'), show: 'lg' },
             { id: 'marketplace', icon: ShoppingBag, label: t('nav_marketplace'), show: 'always' },
-            { id: 'pages', icon: Flag, label: 'Pages', show: 'xl' },
+            { id: 'pages', icon: Flag, label: t('nav_pages'), show: 'xl' },
             { id: 'monetization', icon: DollarSign, label: t('nav_monetization'), show: 'xl' },
             { id: 'user_storage', icon: HardDrive, label: t('nav_storage'), show: 'xl' },
             { id: 'apps_download', icon: Download, label: t('nav_downloads'), show: 'lg' },
@@ -615,7 +656,7 @@ export const Layout: React.FC<LayoutProps> = ({
           })}
         </div>
 
-        {/* Right Side: Grid, Messenger Badge, Notifications Badge, Theme, Language, Profile */}
+        {/* Right Side: Search, Notifications, Language, Theme, Messenger */}
         <div className="flex items-center gap-1 xs:gap-1.5 sm:gap-2 shrink-0">
           
           {/* Search — FB style */}
@@ -623,33 +664,34 @@ export const Layout: React.FC<LayoutProps> = ({
             type="button"
             onClick={() => setSearchFocused(true)}
             className="w-9 h-9 rounded-full bg-[#e4e6eb] dark:bg-[#3a3b3c] flex items-center justify-center text-[#050505] dark:text-[#e4e6eb] hover:bg-[#d8dadf] cursor-pointer transition-all shrink-0 md:hidden"
-            title="Search"
+            title={t('search_global')}
           >
             <Search size={18} strokeWidth={2.2} />
           </button>
 
-          {/* Messenger Dropdown & Icon */}
-          <div className="relative shrink-0">
-            <div 
+          {/* Open the unified full Messenger page */}
+          <div className="relative order-last shrink-0">
+            <button
+              type="button"
+              aria-label={t('nav_messenger')}
               onClick={() => {
-                setShowMessengerMenu(!showMessengerMenu);
-                setShowNotiMenu(false); // Close notifications menu if open
+                setShowMessengerMenu(false);
+                setShowNotiMenu(false);
+                onTabChange('messenger');
               }}
-              className="w-7.5 h-7.5 sm:w-9 sm:h-9 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 hover:scale-105 cursor-pointer relative transition-all shrink-0"
-              title={t('nav_messenger')}
+              aria-current={activeTab === 'messenger' ? 'page' : undefined}
+              className={`flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-white transition-transform hover:scale-105 ${activeTab === 'messenger' ? 'ring-2 ring-blue-500' : ''}`}
+              title={language === 'so' ? 'Fur Messenger' : 'Open Messenger'}
             >
-              <MessengerIcon size={18} />
-              <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] sm:text-[9px] w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full flex items-center justify-center font-bold font-sans animate-pulse">
-                1
-              </span>
-            </div>
+              <MessengerIcon size={28} />
+            </button>
 
             {showMessengerMenu && (
               <div className="fixed inset-x-2 top-14 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-2 w-auto sm:w-96 max-w-[calc(100vw-1rem)] bg-white dark:bg-[var(--sl-bg-card)] border border-gray-150 dark:border-gray-800 rounded-2xl shadow-2xl p-4 z-50 animate-fade-in text-left flex flex-col font-sans">
                 {/* Header */}
                 <div className="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-gray-800 mb-3">
                   <h3 className="font-extrabold text-lg text-gray-900 dark:text-white">
-                    {language === 'so' ? 'Sheekeyisyo' : 'Chats'}
+                    {t('chats_title')}
                   </h3>
                   <div className="flex gap-2">
                     <button 
@@ -689,7 +731,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   </span>
                   <input
                     type="text"
-                    placeholder={language === 'so' ? 'Messenger-ka Raadi' : 'Search Messenger'}
+                    placeholder={t('search_chats')}
                     className="w-full pl-9 pr-3 py-1.5 bg-gray-100 dark:bg-gray-800 border-0 rounded-full text-xs text-gray-900 dark:text-white focus:ring-1 focus:ring-indigo-500 placeholder-gray-400 dark:placeholder-gray-500"
                     value={messengerSearchQuery}
                     onChange={(e) => setMessengerSearchQuery(e.target.value)}
@@ -839,7 +881,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
 
           {/* Notifications Bell with Badge */}
-          <div className="relative shrink-0">
+          <div className="relative hidden md:block">
             <div 
               onClick={() => setShowNotiMenu(!showNotiMenu)}
               className="w-7.5 h-7.5 sm:w-9 sm:h-9 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center text-gray-700 dark:text-gray-200 hover:bg-gray-200 dark:hover:bg-gray-700 hover:scale-105 cursor-pointer relative transition-all shrink-0"
@@ -847,9 +889,9 @@ export const Layout: React.FC<LayoutProps> = ({
             >
               <Bell size={15} className="sm:hidden" />
               <Bell size={17} className="hidden sm:block" />
-              {notifications.filter(n => !n.read).length > 0 && (
+              {unreadNotificationCount > 0 && (
                 <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[8px] sm:text-[9px] w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full flex items-center justify-center font-bold font-sans">
-                  {notifications.filter(n => !n.read).length}
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
                 </span>
               )}
             </div>
@@ -901,7 +943,9 @@ export const Layout: React.FC<LayoutProps> = ({
                           handleMarkAsRead(noti.id);
                           setShowNotiMenu(false);
                           // Route by notification type / link without breaking existing flows
-                          if (noti.type === 'group_post' || noti.type === 'group_join' || noti.type === 'group_invite' || noti.type === 'group_mod' || (noti.link && String(noti.link).includes('tab=groups'))) {
+                          if (noti.type === 'friend_request' || noti.type === 'friend_accept' || noti.link?.includes('tab=friends')) {
+                            onTabChange('friends');
+                          } else if (noti.type === 'group_post' || noti.type === 'group_join' || noti.type === 'group_invite' || noti.type === 'group_mod' || (noti.link && String(noti.link).includes('tab=groups'))) {
                             onTabChange('groups');
                           } else if (noti.type === 'message' || (noti.link && String(noti.link).includes('tab=messenger'))) {
                             onTabChange('messenger');
@@ -1041,22 +1085,6 @@ export const Layout: React.FC<LayoutProps> = ({
             {theme === 'dark' ? <Sun size={15} className="hidden sm:block" /> : <Moon size={15} className="hidden sm:block" />}
           </button>
 
-          {/* Profile Avatar bubble */}
-          <div
-            onClick={() => {
-              if (onViewProfile) {
-                onViewProfile(user.id);
-              } else {
-                setShowSettings(true);
-                setSettingsError(null);
-                setPasswordChangeSuccess(false);
-              }
-            }}
-            className={`w-7.5 h-7.5 sm:w-9 sm:h-9 rounded-full ${getSelectedAvatar().color} text-white flex items-center justify-center text-xs sm:text-sm font-black cursor-pointer shadow-xs shrink-0 border border-gray-100 dark:border-gray-850 hover:scale-105 transition-all font-sans tracking-tight`}
-            title="My Account"
-          >
-            {getSelectedAvatar().text}
-          </div>
         </div>
       </header>
       {/* Mobile search overlay — full width, not crowding the bar */}
@@ -1074,7 +1102,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={language === 'so' ? 'Raadi dad, posts...' : 'Search people, posts...'}
+                  placeholder={t('search_people_posts')}
                   className="bg-transparent text-sm w-full focus:outline-none min-w-0 text-[var(--sl-text)]"
                 />
               </div>
@@ -1117,10 +1145,10 @@ export const Layout: React.FC<LayoutProps> = ({
 
 
       {/* 2. BODY CONTENT — Sidebar + main viewport */}
-      <div className="flex flex-1 overflow-hidden h-[calc(100vh-56px)] pb-14 md:pb-0">
+      <div className={`flex min-h-0 flex-1 overflow-hidden ${activeTab === 'messenger' ? 'h-full pb-0' : 'h-[calc(100vh-56px)] pb-14 md:pb-0'}`}>
         
         {/* LEFT SIDEBAR SHORTCUTS (Desktop) */}
-        <aside id="desktop-sidebar" className="hidden md:flex flex-col w-72 bg-transparent shrink-0 pl-4 pr-2 py-4 overflow-y-auto scrollbar-none transition-colors duration-300 select-none">
+        <aside id="desktop-sidebar" className={activeTab === 'messenger' ? 'hidden' : 'hidden md:flex flex-col w-72 bg-transparent shrink-0 pl-4 pr-2 py-4 overflow-y-auto scrollbar-none transition-colors duration-300 select-none'}>
           
           <div className="flex flex-col space-y-0.5">
             {/* User Profile Item */}
@@ -1148,13 +1176,13 @@ export const Layout: React.FC<LayoutProps> = ({
                 </p>
                 {user.role === 'admin' && (
                   <span className="text-[10px] text-amber-500 font-extrabold flex items-center gap-1">
-                    <Crown size={11} /> SomLuul Owner
+                    <Crown size={11} /> {t('owner_role_label')}
                   </span>
                 )}
               </div>
             </button>
 
-            {/* Saaxiibada (Friends) Shortcut */}
+            {/* Direct shortcut to the existing Messenger */}
             <button type="button"
               onClick={(e) => { e.preventDefault(); e.stopPropagation(); onTabChange('messenger'); }}
               className={`w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-all text-left ${
@@ -1162,10 +1190,10 @@ export const Layout: React.FC<LayoutProps> = ({
               }`}
             >
               <div className="w-9 h-9 rounded-full flex items-center justify-center bg-[#e7f3ff] text-[var(--somluul-primary)] shrink-0 shadow-xs">
-                <Users size={18} className="fill-[var(--somluul-primary)]/20" />
+                <MessengerIcon size={20} />
               </div>
               <span className="text-[14px] font-semibold text-gray-800 dark:text-gray-150">
-                {t('friends')}
+                {t('nav_messenger')}
               </span>
             </button>
 
@@ -1223,7 +1251,35 @@ export const Layout: React.FC<LayoutProps> = ({
                 <Globe size={18} />
               </div>
               <span className="text-[14px] font-semibold text-gray-800 dark:text-gray-150">
-                Qeybta Web-ka
+                {t('nav_website')}
+              </span>
+            </button>
+
+            <button type="button"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onTabChange('friends'); }}
+              className={`w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-all text-left ${
+                activeTab === 'friends' ? 'bg-gray-200 dark:bg-gray-800' : 'hover:bg-gray-200 dark:hover:bg-gray-800/60'
+              }`}
+            >
+              <div className="w-9 h-9 rounded-full flex items-center justify-center bg-[#e7f0ff] text-[#0866ff] shrink-0 shadow-xs">
+                <UserRound size={18} />
+              </div>
+              <span className="text-[14px] font-semibold text-gray-800 dark:text-gray-150">
+                {language === 'so' ? 'Saaxiibbo' : 'Friends'}
+              </span>
+            </button>
+
+            <button type="button"
+              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onTabChange('notifications'); }}
+              className={`w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl transition-all text-left ${
+                activeTab === 'notifications' ? 'bg-gray-200 dark:bg-gray-800' : 'hover:bg-gray-200 dark:hover:bg-gray-800/60'
+              }`}
+            >
+              <div className="w-9 h-9 rounded-full flex items-center justify-center bg-[#fff0f1] text-[#e41e3f] shrink-0 shadow-xs">
+                <Bell size={18} />
+              </div>
+              <span className="text-[14px] font-semibold text-gray-800 dark:text-gray-150">
+                {language === 'so' ? 'Ogeysiisyo' : 'Notifications'}
               </span>
             </button>
 
@@ -1279,7 +1335,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 }`}
               >
                 <Flag size={20} className="shrink-0" />
-                <span className="truncate">Pages</span>
+                <span className="truncate">{t('nav_pages')}</span>
               </button>
 
 
@@ -1407,15 +1463,15 @@ export const Layout: React.FC<LayoutProps> = ({
         </aside>
 
         {/* CONTAINER WORKSPACE FOR CORE VIEWPORTS */}
-        <main className="flex-1 p-4 sm:p-6 overflow-y-auto bg-[var(--sl-bg)] dark:bg-[var(--sl-bg)]">
-          <div className="max-w-7xl mx-auto">
+        <main className={`flex-1 min-h-0 ${activeTab === 'messenger' ? 'p-0 overflow-hidden' : 'p-4 sm:p-6 overflow-y-auto'} bg-[var(--sl-bg)] dark:bg-[var(--sl-bg)]`}>
+          <div className={activeTab === 'messenger' ? 'h-full w-full' : 'max-w-7xl mx-auto'}>
             {children}
           </div>
         </main>
       </div>
 
       {/* 3. MOBILE DRAWER SIDEBAR */}
-      {isSidebarOpen && (
+      {activeTab !== 'messenger' && isSidebarOpen && (
         <div id="mobile-sidebar-overlay" className="fixed inset-0 z-50 flex md:hidden bg-black/50 backdrop-blur-xs">
           <div id="mobile-sidebar-card" className="w-64 bg-white dark:bg-[var(--sl-bg-card)] h-full flex flex-col shadow-2xl relative fade-in-up">
             <button
@@ -1448,7 +1504,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   onChange={(e) => setSearchQuery(e.target.value)}
                   onFocus={handleSearchFocus}
                   onBlur={() => setTimeout(() => setSearchFocused(false), 200)}
-                  placeholder="Raadi SomLuul..."
+                  placeholder={t('search_global')}
                   className="bg-transparent text-xs w-full focus:outline-none border-none text-gray-850 dark:text-white font-medium placeholder-gray-400"
                 />
                 {searchQuery && (
@@ -1534,11 +1590,7 @@ export const Layout: React.FC<LayoutProps> = ({
 
               <button
                 onClick={() => { onTabChange('messenger'); setIsSidebarOpen(false); }}
-                className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer ${
-                  activeTab === 'messenger'
-                    ? 'bg-[var(--somluul-primary)] text-white'
-                    : 'text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#1a2235]'
-                }`}
+                className="w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-xs font-bold uppercase tracking-wider transition-all cursor-pointer text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-[#1a2235]"
               >
                 <MessengerIcon size={20} />
                 <span>{t('nav_messenger')}</span>
@@ -1667,7 +1719,7 @@ export const Layout: React.FC<LayoutProps> = ({
                   <p className="text-[10px] text-gray-400 uppercase font-bold mt-0.5">
                     {user.role === 'admin' ? (
                       <span className="text-amber-500 font-extrabold flex items-center gap-1">
-                        <Crown size={12} /> SomLuul Owner
+                        <Crown size={12} /> {t('owner_role_label')}
                       </span>
                     ) : user.role === 'moderator' ? (
                       'Moderator'
@@ -2100,47 +2152,70 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Mobile bottom navigation — real app-style nav */}
       <nav
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-[var(--sl-bg-elevated)]/95 border-t border-[var(--sl-border)] backdrop-blur-xl safe-area-pb sl-bottom-nav"
+        className={`md:hidden fixed bottom-0 inset-x-0 z-40 safe-area-pb sl-bottom-nav transition-transform duration-300 ease-out ${
+          activeTab === 'messenger' ? 'hidden' : ''
+        } ${
+          activeTab === 'reels' ? 'sl-bottom-nav-reels' : ''
+        } ${
+          isBottomNavVisible ? 'translate-y-0' : 'translate-y-full pointer-events-none'
+        }`}
         aria-label="Mobile primary"
+        aria-hidden={!isBottomNavVisible}
       >
-        <div className="flex items-stretch justify-around h-[52px] max-w-lg mx-auto px-1">
+        <div className="flex h-[56px] items-center justify-around mx-auto max-w-lg px-1">
           {[
-            { id: 'feed', icon: Home, label: 'Home' },
-            { id: 'groups', icon: Users, label: 'Friends' },
-            { id: 'reels', icon: Tv, label: 'Video' },
-            { id: '__notifs__', icon: Bell, label: 'Alerts' },
-            { id: '__menu__', icon: Menu, label: 'Menu' },
+            { id: 'feed', icon: Home, label: t('nav_feed') },
+            { id: 'reels', icon: Clapperboard, label: 'Reels' },
+            { id: 'friends', icon: UserRound, label: language === 'so' ? 'Saaxiibbo' : 'Friends' },
+            { id: 'groups', icon: Users, label: t('groups') },
+            { id: 'notifications', icon: Bell, label: language === 'so' ? 'Ogeysiisyo' : 'Notifications' },
+            { id: 'profile', icon: User, label: language === 'so' ? 'Profile-kayga' : 'Profile' },
           ].map((item) => {
             const Icon = item.icon;
-            const isActive = item.id !== '__notifs__' && item.id !== '__menu__' && activeTab === item.id;
+            const isActive = activeTab === item.id;
+            const profileAvatar = item.id === 'profile' && user.avatar &&
+              (user.avatar.startsWith('http') || user.avatar.startsWith('/') || user.avatar.startsWith('data:image'));
             return (
               <button
                 key={item.id}
                 type="button"
                 aria-label={item.label}
+                title={item.label}
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (item.id === '__notifs__') {
-                    setShowNotiMenu(v => !v);
-                    setShowMessengerMenu(false);
+                  if (item.id === 'profile') {
+                    onViewProfile?.(user.id);
                     return;
                   }
-                  if (item.id === '__menu__') {
-                    setIsSidebarOpen(true);
-                    return;
-                  }
-                  onTabChange(item.id as any);
+                  onTabChange(item.id as ActiveTabType);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
                 }}
-                className={`flex-1 flex flex-col items-center justify-center gap-0.5 transition-colors relative ${
+                className={`relative flex h-full flex-1 items-center justify-center transition-colors ${
                   isActive
-                    ? 'text-[var(--somluul-primary)]'
-                    : 'text-[#65676b] dark:text-gray-400'
+                    ? 'text-blue-600 dark:text-blue-400'
+                    : activeTab === 'reels'
+                      ? 'text-white/70 hover:text-white'
+                      : 'text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white'
                 }`}
               >
-                <Icon size={24} strokeWidth={isActive ? 2.5 : 1.8} />
+                {profileAvatar ? (
+                  <img
+                    src={user.avatar!}
+                    alt=""
+                    className={`h-7 w-7 rounded-full border-2 object-cover ${isActive ? 'border-blue-600' : 'border-transparent'}`}
+                    referrerPolicy="no-referrer"
+                  />
+                ) : Icon ? (
+                  <Icon size={25} strokeWidth={isActive ? 2.7 : 2} />
+                ) : null}
+                {item.id === 'notifications' && unreadNotificationCount > 0 && (
+                  <span className="absolute right-1/4 top-1 flex min-h-3 min-w-3 items-center justify-center rounded-full border-2 border-[var(--sl-bg-elevated)] bg-red-500 px-0.5 text-[8px] font-bold text-white">
+                    {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                  </span>
+                )}
                 {isActive && (
-                  <span className="absolute bottom-0 left-2 right-2 h-0.5 bg-[var(--somluul-primary)] rounded-full" />
+                  <span className="absolute bottom-0 left-3 right-3 h-[3px] rounded-full bg-blue-600" />
                 )}
               </button>
             );
@@ -2149,12 +2224,14 @@ export const Layout: React.FC<LayoutProps> = ({
       </nav>
 
       {/* Floating Chat Popups Overlay */}
-      <FloatingChat
-        user={user}
-        authToken={authToken}
-        onShowToast={onShowToast}
-        onViewProfile={onViewProfile}
-      />
+      {activeTab !== 'messenger' && (
+        <FloatingChat
+          user={user}
+          authToken={authToken}
+          onShowToast={onShowToast}
+          onViewProfile={onViewProfile}
+        />
+      )}
     </div>
   );
 };

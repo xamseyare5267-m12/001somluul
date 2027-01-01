@@ -241,7 +241,11 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
       localStorage.setItem('is_owner_session', 'true');
       onLoginSuccess(session);
     } catch (err: any) {
-      const errMsg = err.response?.data?.error || 'Xaqiijinta Mulkiilaha waa ku fashilantay.';
+      const errMsg = err.response?.data?.error ||
+        (err.request
+          ? 'Server-ka lama gaari karo. Hubi in backend-ka SomLuul uu socdo oo mar kale isku day.'
+          : err.message || 'Xaqiijinta Mulkiilaha waa ku fashilantay.');
+      setError(errMsg);
       onShowToast(errMsg, 'error');
     } finally {
       setIsValidatingOwner(false);
@@ -387,10 +391,11 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
       onLoginSuccess(session);
     } catch (err: any) {
       if (err.response?.data?.notVerified) {
-        onShowToast(err.response.data.error, 'success');
-        if (err.response.data.verificationCode) {
-          setVerificationCode(err.response.data.verificationCode);
-        }
+        setEmail(err.response.data.email || email.trim().toLowerCase());
+        setInputCode('');
+        setVerificationCode(err.response.data.verificationCode || '');
+        setError(err.response.data.mailSent ? null : err.response.data.error);
+        onShowToast(err.response.data.error, err.response.data.mailSent ? 'success' : 'error');
         setView('email-verify');
         return;
       }
@@ -410,8 +415,8 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password-ku waa inuu ka koobnaadaa ugu yaraan 6 xaraf.');
+    if (password.length < 8 || password.length > 128 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+      setError('Password-ku waa inuu noqdaa 8 ilaa 128 xaraf, kuna jiraa xaraf iyo lambar.');
       return;
     }
 
@@ -443,28 +448,19 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
         deviceId: localStorage.getItem('somluul_device_id') || undefined
       });
 
-      // If server returned a direct session (auto-login), log in immediately!
-      if (response.data.session) {
-        onShowToast(language === 'so' ? 'Akoonkaaga si guul leh ayaa loo sameeyay, si toos ah ayaadna u soo gashay (Lama baahna koodh xaqiijin ah)!' : 'Account created successfully, and you have been logged in automatically (No verification code required)!', 'success');
-        const session = response.data.session;
-        localStorage.setItem('auth_session', JSON.stringify(session));
-        localStorage.setItem('has_registered', 'true');
-        localStorage.setItem('last_user_email', session.user.email);
-        if (session.deviceId) {
-          localStorage.setItem('somluul_device_id', session.deviceId);
-        }
-        onLoginSuccess(session);
-        return;
-      }
-
-      // Fallback (for older backend versions or alternative signup designs)
-      onShowToast(response.data.message, 'success');
-      if (response.data.verificationCode) {
-        setVerificationCode(response.data.verificationCode);
-      }
+      setEmail(response.data.email || email.trim().toLowerCase());
+      setInputCode('');
+      setVerificationCode(response.data.verificationCode || '');
+      onShowToast(response.data.message, response.data.mailSent || response.data.verificationCode ? 'success' : 'error');
       setView('email-verify');
     } catch (err: any) {
       const errMsg = err.response?.data?.error || 'Diiwaan-gelintu waa ay guuldareysatay.';
+      if (err.response?.data?.requiresVerification) {
+        setEmail(err.response.data.email || email.trim().toLowerCase());
+        setInputCode('');
+        setVerificationCode(err.response.data.verificationCode || '');
+        setView('email-verify');
+      }
       setError(errMsg);
       onShowToast(errMsg, 'error');
     } finally {
@@ -512,6 +508,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
   const handleResendEmailCode = async () => {
     setIsLoading(true);
     setError(null);
+    setVerificationCode('');
     try {
       const response = await axios.post('/api/auth/email/resend-code', { email });
       onShowToast(response.data.message, 'success');
@@ -1280,6 +1277,7 @@ export const AuthPages: React.FC<AuthPagesProps> = ({ onLoginSuccess, onShowToas
                 type="text"
                 required
                 maxLength={6}
+                inputMode="numeric"
                 placeholder="0 0 0 0 0 0"
                 className="w-full text-center tracking-widest font-mono text-xl py-3 bg-gray-50 dark:bg-[var(--sl-bg-muted)] border border-gray-200 dark:border-gray-700 rounded-xl text-gray-900 dark:text-white placeholder-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 value={inputCode}

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
 import { AppLogo } from './AppLogo';
+import { useLanguage } from './LanguageContext';
 import {
   Users, Shield, ShieldAlert, Ban, UserCheck, Trash2, Megaphone, Bell, MessageSquare,
   PhoneCall, AlertTriangle, BarChart3, DollarSign, Activity, HardDrive, Database, Key,
@@ -11,15 +12,19 @@ import {
 
 interface OwnerDashboardProps {
   authToken?: string;
+  currentUserId?: string;
   onLogout: () => void;
   onShowToast: (message: string, type: 'success' | 'error') => void;
 }
 
 export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   authToken,
+  currentUserId,
   onLogout,
   onShowToast
 }) => {
+  const { language, t } = useLanguage();
+  const isSomali = language === 'so';
   const api = {
     get: (url: string, extraConfig = {}) => axios.get(url, { ...extraConfig, headers: { Authorization: `Bearer ${authToken}`, ...((extraConfig as any).headers || {}) } }),
     post: (url: string, data?: any, extraConfig = {}) => axios.post(url, data, { ...extraConfig, headers: { Authorization: `Bearer ${authToken}`, ...((extraConfig as any).headers || {}) } }),
@@ -76,6 +81,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
 
   // System notice / broadcast states
   const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [currentSystemNotice, setCurrentSystemNotice] = useState('');
+  const [isClearingBroadcast, setIsClearingBroadcast] = useState(false);
   const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'admins' | 'moderators'>('all');
   const [pushTitle, setPushTitle] = useState('');
   const [pushBody, setPushBody] = useState('');
@@ -233,10 +240,21 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
     }
   };
 
+  const fetchCurrentSystemNotice = async () => {
+    try {
+      const res = await api.get('/api/system-notice');
+      setCurrentSystemNotice(String(res.data.system_notice || ''));
+    } catch (err) {
+      console.error('Error fetching system-wide announcement:', err);
+      onShowToast(isSomali ? 'Ogeysiiska hadda jira lama soo qaadi karin.' : 'Could not load the current announcement.', 'error');
+    }
+  };
+
   useEffect(() => {
     fetchOwnerData();
     fetchUsersList();
     fetchPrinterData();
+    fetchCurrentSystemNotice();
     
     // Refresh real stats + printer from server (no random fake gauges)
     const interval = setInterval(() => {
@@ -294,19 +312,39 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
   // Broadcast settings
   const handleSendBroadcast = async () => {
     if (!broadcastMessage.trim()) {
-      onShowToast('Fadlan qor fariinta broadcast-ka.', 'error');
+      onShowToast(isSomali ? 'Fadlan qor fariinta ogeysiiska.' : 'Enter an announcement first.', 'error');
       return;
     }
     try {
+      const message = broadcastMessage.trim();
       const res = await api.post('/api/owner/broadcast', {
-        message: broadcastMessage,
+        message,
         target: broadcastTarget
       });
-      onShowToast(res.data.message, 'success');
+      setCurrentSystemNotice(message);
+      onShowToast(isSomali ? 'Ogeysiiska waa la diray.' : 'Announcement sent.', 'success');
       setBroadcastMessage('');
       fetchOwnerData();
     } catch (e) {
-      onShowToast('Broadcast failed.', 'error');
+      console.error('Error sending system-wide announcement:', e);
+      onShowToast(isSomali ? 'Dirista ogeysiiska way fashilantay.' : 'Could not send the announcement.', 'error');
+    }
+  };
+
+  const handleClearBroadcast = async () => {
+    if (!currentSystemNotice.trim()) return;
+    if (!window.confirm(t('confirm_delete_announcement'))) return;
+
+    setIsClearingBroadcast(true);
+    try {
+      await api.post('/api/admin/system-notice', { notice: '' });
+      setCurrentSystemNotice('');
+      onShowToast(t('announcement_deleted'), 'success');
+    } catch (err) {
+      console.error('Error deleting system-wide announcement:', err);
+      onShowToast(t('announcement_delete_failed'), 'error');
+    } finally {
+      setIsClearingBroadcast(false);
     }
   };
 
@@ -398,26 +436,28 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
           </div>
           <div>
             <h1 className="text-lg font-black tracking-tight text-white flex items-center gap-2">
-              SomLuul Owner Portal
+              {t('owner_portal_title')}
               <span className="text-[10px] font-mono font-bold bg-rose-500/10 text-rose-400 px-2.5 py-0.5 rounded-full border border-rose-500/20 uppercase tracking-widest">
-                Owner Mode
+                {t('owner_role')}
               </span>
             </h1>
-            <p className="text-xs text-slate-400 font-mono">Enterprise Governance Command Center</p>
+            <p className="text-xs text-slate-400 font-mono">
+              {t('owner_portal_desc')}
+            </p>
           </div>
         </div>
         
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2 px-3 py-1.5 bg-rose-500/10 text-rose-400 rounded-xl border border-rose-500/20 text-xs font-mono">
             <span className="animate-ping w-2 h-2 rounded-full bg-rose-500"></span>
-            SECURE SESSION ACTIVE
+            {isSomali ? 'KULANKA AMMAANKA AH WUU FIRFIRCOON YAHAY' : 'SECURE SESSION ACTIVE'}
           </div>
           <button
             onClick={onLogout}
             className="flex items-center gap-2 px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition-all border border-slate-700 cursor-pointer"
           >
             <LogOut size={14} />
-            Hooray Logout
+            {isSomali ? 'Ka bax' : 'Log out'}
           </button>
         </div>
       </header>
@@ -428,7 +468,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
         {/* Navigation Sidebar */}
         <aside className="w-64 bg-slate-950 border-r border-slate-800 p-4 flex flex-col justify-between">
           <div className="space-y-1">
-            <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest px-3 mb-2.5 font-mono">Core Command</div>
+            <div className="text-[10px] font-bold text-slate-400 uppercase tracking-widest px-3 mb-2.5 font-mono">
+              {isSomali ? 'Maamulka guud' : 'Core Command'}
+            </div>
             
             <button
               onClick={() => setActiveSubTab('analytics')}
@@ -439,7 +481,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <BarChart3 size={15} />
-              Realtime Analytics
+              {isSomali ? 'Falanqaynta tooska ah' : 'Realtime Analytics'}
             </button>
 
             <button
@@ -451,7 +493,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Users size={15} />
-              User Directory ({users.length})
+              {isSomali ? `Liiska isticmaalayaasha (${users.length})` : `User Directory (${users.length})`}
             </button>
 
             <button
@@ -463,10 +505,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Megaphone size={15} />
-              Mass Communications
+              {isSomali ? 'Fariimaha guud' : 'Mass Communications'}
             </button>
 
-            <div className="pt-4 text-[10px] font-bold text-slate-500 uppercase tracking-widest px-3 mb-2.5 font-mono">Trust & Safety</div>
+            <div className="pt-4 text-[10px] font-bold text-slate-400 uppercase tracking-widest px-3 mb-2.5 font-mono">
+              {isSomali ? 'Amniga iyo badbaadada' : 'Trust & Safety'}
+            </div>
 
             <button
               onClick={() => setActiveSubTab('safety')}
@@ -477,7 +521,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <ShieldAlert size={15} />
-              Security & Spam Logs
+              {isSomali ? 'Amniga iyo spam-ka' : 'Security & Spam Logs'}
             </button>
 
             <button
@@ -489,7 +533,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Sliders size={15} />
-              Remote Config & Flags
+              {isSomali ? 'Dejinta iyo astaamaha nidaamka' : 'Remote Config & Flags'}
             </button>
 
             <button
@@ -501,7 +545,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Server size={15} />
-              System Infrastructure
+              {isSomali ? 'Kaabayaasha nidaamka' : 'System Infrastructure'}
             </button>
 
             <button
@@ -513,7 +557,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Printer size={15} />
-              Maareynta Printer-ka
+              {isSomali ? 'Maamulka daabacaha' : 'Printer Management'}
               {printerAlerts.length > 0 && (
                 <span className="ml-auto flex h-2 w-2 relative">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
@@ -531,14 +575,14 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
               }`}
             >
               <Globe size={15} />
-              Web Owner (Bogga Hore)
+              {isSomali ? 'Maamulka bogga hore' : 'Website Management'}
             </button>
           </div>
 
           {/* Quick status box */}
           <div className="bg-slate-900/50 rounded-xl p-3 border border-slate-800 space-y-2 text-[10px] font-mono">
             <div className="flex justify-between items-center">
-              <span className="text-slate-500">Server Health</span>
+              <span className="text-slate-400">{isSomali ? 'Xaaladda server-ka' : 'Server Health'}</span>
               <span className="text-emerald-400 font-bold">ONLINE</span>
             </div>
             <div className="w-full bg-slate-800 rounded-full h-1">
@@ -738,19 +782,31 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-500" title="Verified email"></span>
                                   )}
                                 </div>
-                                <div className="text-[10px] text-slate-400 font-mono">@{u.username || 'no_handle'}</div>
+                                {currentUserId && String(u.id) === String(currentUserId) ? (
+                                  <div className="text-[10px] text-slate-400 font-mono">
+                                    {isSomali ? 'Akoonka mulkiilaha' : 'Owner account'}
+                                  </div>
+                                ) : (
+                                  <div className="text-[10px] text-slate-400 font-mono">@{u.username || 'no_handle'}</div>
+                                )}
                               </div>
                             </td>
                             <td className="p-4 font-semibold font-mono">
-                              <select
-                                className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 uppercase cursor-pointer"
-                                value={u.role || 'normal'}
-                                onChange={(e) => handleChangeUserRole(u.id, e.target.value)}
-                              >
-                                <option value="normal">User</option>
-                                <option value="moderator">Moderator</option>
-                                <option value="admin">Admin</option>
-                              </select>
+                              {currentUserId && String(u.id) === String(currentUserId) ? (
+                                <span className="inline-flex rounded bg-amber-500/10 px-2 py-1 text-[10px] uppercase text-amber-300">
+                                  {t('owner_role')}
+                                </span>
+                              ) : (
+                                <select
+                                  className="bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px] text-slate-200 uppercase cursor-pointer"
+                                  value={u.role || 'normal'}
+                                  onChange={(e) => handleChangeUserRole(u.id, e.target.value)}
+                                >
+                                  <option value="normal">{isSomali ? 'Isticmaale' : 'User'}</option>
+                                  <option value="moderator">{isSomali ? 'Dhexdhexaadiye' : 'Moderator'}</option>
+                                  <option value="admin">{isSomali ? 'Maamule' : 'Admin'}</option>
+                                </select>
+                              )}
                             </td>
                             <td className="p-4 text-slate-400 font-mono text-[10px]">
                               {new Date(u.created_at || Date.now()).toLocaleDateString('so-SO')}
@@ -801,39 +857,67 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
           {/* VIEW: MASS COMMUNICATIONS */}
           {activeSubTab === 'communication' && (
             <div className="space-y-6 animate-fade-in">
-              <h2 className="text-xl font-bold tracking-tight text-white">Broadcast & Public Relations console</h2>
+              <h2 className="text-xl font-bold tracking-tight text-white">
+                {isSomali ? 'Xarunta ogeysiisyada iyo xiriirka dadweynaha' : 'Broadcast & Public Relations'}
+              </h2>
               
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Broadcast Hub */}
                 <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center gap-2 text-rose-400">
                     <Megaphone size={16} />
-                    <h3 className="font-bold text-white text-sm uppercase tracking-wider font-mono">System-Wide Announcement</h3>
+                    <h3 className="font-bold text-white text-sm uppercase tracking-wider font-mono">
+                      {t('system_notice_title')}
+                    </h3>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Dir fariin ogeysiis ah oo ka soo dhex muuqan doonta dashboard-ka dhammaan isticmaalayaasha nidaamka.
+                  <p className="text-xs text-slate-300">
+                    {t('announcement_feed_desc')}
                   </p>
+
+                  {currentSystemNotice && (
+                    <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                        {t('announcement_current')}
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-100 whitespace-pre-wrap">{currentSystemNotice}</p>
+                      <button
+                        type="button"
+                        disabled={isClearingBroadcast}
+                        onClick={handleClearBroadcast}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-[11px] font-bold text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+                      >
+                        <Trash2 size={13} />
+                        {isClearingBroadcast
+                          ? t('deleting')
+                          : t('delete_announcement')}
+                      </button>
+                    </div>
+                  )}
                   
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase font-mono mb-1">Target Group</label>
+                      <label className="block text-[10px] font-bold text-slate-300 uppercase font-mono mb-1">
+                        {isSomali ? 'Kooxda la beegsanayo' : 'Target group'}
+                      </label>
                       <select
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-200 cursor-pointer"
                         value={broadcastTarget}
                         onChange={(e) => setBroadcastTarget(e.target.value as any)}
                       >
-                        <option value="all">Dhammaan Isticmaalayaasha (All Users)</option>
-                        <option value="admins">Keliya Admins (Admins Only)</option>
-                        <option value="moderators">Keliya Moderators (Moderators Only)</option>
+                        <option value="all">{isSomali ? 'Dhammaan isticmaalayaasha' : 'All users'}</option>
+                        <option value="admins">{isSomali ? 'Maamulayaasha oo keliya' : 'Admins only'}</option>
+                        <option value="moderators">{isSomali ? 'Dhexdhexaadiyeyaasha oo keliya' : 'Moderators only'}</option>
                       </select>
                     </div>
 
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase font-mono mb-1">Announcement Message</label>
+                      <label className="block text-[10px] font-bold text-slate-300 uppercase font-mono mb-1">
+                        {isSomali ? 'Qoraalka ogeysiiska' : 'Announcement message'}
+                      </label>
                       <textarea
                         rows={4}
-                        placeholder="Qor fariinta broadcast-ka halkan..."
-                        className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-rose-500 resize-none font-sans"
+                        placeholder={isSomali ? 'Halkan ku qor ogeysiiska...' : 'Write the announcement here...'}
+                        className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-300 focus:outline-none focus:ring-1 focus:ring-rose-500 resize-none font-sans"
                         value={broadcastMessage}
                         onChange={(e) => setBroadcastMessage(e.target.value)}
                       />
@@ -844,7 +928,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                       className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Send size={14} />
-                      Dir Ogeysiiska Broadcast
+                      {isSomali ? 'Dir ogeysiiska' : 'Send announcement'}
                     </button>
                   </div>
                 </div>
@@ -853,30 +937,38 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                 <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 space-y-4">
                   <div className="flex items-center gap-2 text-rose-400">
                     <Bell size={16} />
-                    <h3 className="font-bold text-white text-sm uppercase tracking-wider font-mono">Push Notification Dispatcher</h3>
+                    <h3 className="font-bold text-white text-sm uppercase tracking-wider font-mono">
+                      {isSomali ? 'Diraha ogeysiisyada degdegga ah' : 'Push notifications'}
+                    </h3>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Send secure instant push notifications to mobile and web user clients in real-time.
+                  <p className="text-xs text-slate-300">
+                    {isSomali
+                      ? 'Ogeysiis degdeg ah u dir isticmaalayaasha telefoonka iyo webka.'
+                      : 'Send instant notifications to users on mobile and web.'}
                   </p>
 
                   <div className="space-y-3">
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase font-mono mb-1">Notification Title</label>
+                      <label className="block text-[10px] font-bold text-slate-300 uppercase font-mono mb-1">
+                        {isSomali ? 'Cinwaanka ogeysiiska' : 'Notification title'}
+                      </label>
                       <input
                         type="text"
-                        placeholder="Ogeysiis Degdeg ah!"
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:ring-1 focus:ring-rose-500"
+                        placeholder={isSomali ? 'Cinwaan...' : 'Title...'}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-300 focus:outline-none focus:ring-1 focus:ring-rose-500"
                         value={pushTitle}
                         onChange={(e) => setPushTitle(e.target.value)}
                       />
                     </div>
 
                     <div>
-                      <label className="block text-[10px] font-bold text-slate-500 uppercase font-mono mb-1">Notification Body</label>
+                      <label className="block text-[10px] font-bold text-slate-300 uppercase font-mono mb-1">
+                        {isSomali ? 'Faahfaahinta ogeysiiska' : 'Notification body'}
+                      </label>
                       <textarea
                         rows={3}
-                        placeholder="Faahfaahinta ogeysiiska rasmiga ah ee telefoonka lagu arki doono..."
-                        className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-rose-500 resize-none font-sans"
+                        placeholder={isSomali ? 'Halkan ku qor faahfaahinta...' : 'Write the notification details...'}
+                        className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-300 focus:outline-none focus:ring-1 focus:ring-rose-500 resize-none font-sans"
                         value={pushBody}
                         onChange={(e) => setPushBody(e.target.value)}
                       />
@@ -887,7 +979,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({
                       className="w-full py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl font-bold text-xs shadow transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <Bell size={14} />
-                      Send Push Notification
+                      {isSomali ? 'Dir ogeysiis degdeg ah' : 'Send push notification'}
                     </button>
                   </div>
                 </div>

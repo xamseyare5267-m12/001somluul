@@ -10,8 +10,10 @@ interface VideoPlayerProps {
   loop?: boolean;
   muted?: boolean;
   playsInline?: boolean;
+  objectFit?: 'contain' | 'cover';
   preload?: 'none' | 'metadata' | 'auto';
   poster?: string;
+  maxHeight?: string;
   onEnded?: () => void;
 }
 
@@ -24,8 +26,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
   loop = false,
   muted = false,
   playsInline = true,
+  objectFit = 'contain',
   preload = 'metadata',
   poster,
+  maxHeight = 'min(75vh, 720px)',
   onEnded
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -92,6 +96,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = React.memo(({
       onClick={autoPlayOnView ? () => {
         if (videoRef.current?.muted) turnSoundOn();
       } : undefined}
+      style={{ objectFit, maxWidth: '100%', maxHeight }}
       className={className}
       controlsList="nodownload"
       onError={(e) => {

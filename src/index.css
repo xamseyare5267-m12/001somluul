@@ -7,6 +7,16 @@
   --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
+  --color-gray-150: #eceff1;
+  --color-gray-250: #dce0e5;
+  --color-gray-350: #b8bdc6;
+  --color-gray-450: #858c9a;
+  --color-gray-550: #5b6270;
+  --color-gray-650: #414957;
+  --color-gray-750: #2f3744;
+  --color-gray-850: #18202d;
+  --color-gray-955: #020610;
+
   --color-sl-50: #f5f7fb;
   --color-sl-100: #e8edf7;
   --color-sl-200: #d4dceb;
@@ -348,6 +358,12 @@ html.dark, html.dark body {
     margin-left: 0;
     margin-right: 0;
   }
+  .feed-root .feed-card.feed-video-post {
+    width: calc(100% + 2rem);
+    margin-left: -1rem;
+    margin-right: -1rem;
+    border-radius: 0 !important;
+  }
   #feed-root-grid {
     background: var(--sl-bg);
     gap: 10px !important;
@@ -381,6 +397,17 @@ html.dark, html.dark body {
   .sl-modal-backdrop #auth-container > .absolute {
     top: -2rem;
   }
+}
+
+.sl-bottom-nav {
+  height: calc(56px + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  border: 0;
+  border-top: 1px solid var(--sl-border);
+  border-bottom: 0;
+  border-radius: 0;
+  background: var(--sl-bg-elevated);
+  box-shadow: 0 -1px 8px rgba(15, 23, 42, 0.08);
 }
 
 /* Message bubbles */
@@ -436,11 +463,17 @@ html.dark, html.dark body {
 
 /* Bottom mobile nav */
 .sl-bottom-nav {
-  height: var(--sl-bottom-nav);
+  height: calc(56px + env(safe-area-inset-bottom));
   background: var(--sl-bg-elevated);
   border-top: 1px solid var(--sl-border);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+}
+
+.sl-bottom-nav.sl-bottom-nav-reels {
+  background: #242526;
+  border-color: #303030;
+  box-shadow: none;
 }
 
 /* Input fields */
@@ -556,4 +589,27 @@ html.dark, html.dark body {
 .dark .sl-glass {
   background: rgba(18, 24, 38, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+@media (max-width: 767px) {
+  .sl-bottom-nav {
+    height: calc(56px + env(safe-area-inset-bottom));
+    background: var(--sl-bg-elevated);
+    border: 0;
+    border-top: 1px solid var(--sl-border);
+    border-bottom: 0;
+    border-radius: 0;
+    box-shadow: 0 -1px 8px rgba(15, 23, 42, 0.08);
+  }
+}
+
+.dark .sl-bottom-nav {
+  background: var(--sl-bg-elevated);
+  border-color: var(--sl-border);
+  box-shadow: 0 -1px 8px rgba(0, 0, 0, 0.25);
+}
+
+.dark .sl-bottom-nav-reels {
+  background: #18191a;
+  border-color: #303030;
 }

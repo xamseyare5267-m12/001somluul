@@ -6,7 +6,7 @@ import jwt from 'jsonwebtoken';
 import type { Express, Request, Response, NextFunction } from 'express';
 import { canUsePostsRepo, insertPost, listFeed, listReels, getPost, softDeletePost, upsertReaction, addComment, listComments } from '../repos/postsRepo.js';
 import { canUseMessagesRepo, ensureDmRoom, insertMessage, listMessages, listRoomsForUser, markRead, softDeleteMessage, createGroupRoom, isRoomMember, getMessageById } from '../repos/messagesRepo.js';
-import { canUseProfilesRepo, searchProfiles, follow, unfollow, blockUser, unblockUser, isBlocked, setOnline, getProfileById } from '../repos/profilesRepo.js';
+import { canUseProfilesRepo, searchProfiles, follow, unfollow, listFollowers, listFollowing, blockUser, unblockUser, isBlocked, setOnline, getProfileById } from '../repos/profilesRepo.js';
 import { canUseWebrtcRepo, pushSignal, pollSignals, markConsumed, getIceServers, cleanupExpiredSignals } from '../repos/webrtcRepo.js';
 import { canUseNotificationsRepo, pushNotification, listNotifications, markNotificationRead, markAllRead } from '../repos/notificationsRepo.js';
 import { signDirectUpload, mediaCacheHeaders, completeDirectUpload, assertPublishedMediaAllowed } from './mediaUpload.js';
@@ -301,7 +301,46 @@ export function mountScaleRoutes(
       } else {
         posts = await listFeed({ before, authorId, limit: 30 });
       }
-      const payload = { posts, ranked: !!(ranked && !before) };
+      const hasProfilesRepo = canUseProfilesRepo();
+      const authorIds = Array.from(new Set(posts
+        .map((post: any) => String(post.author_id || post.authorId || post.author?.id || ''))
+        .filter(Boolean)));
+      const [followingIds, authorProfiles] = await Promise.all([
+        hasProfilesRepo ? listFollowing(req.user!.id, 1000) : Promise.resolve([] as string[]),
+        hasProfilesRepo
+          ? Promise.all(authorIds.map(async (id) => {
+              try {
+                return [id, await getProfileById(id)] as const;
+              } catch (error: any) {
+                console.warn('[Scale feed] Could not load post author profile:', error?.message || error);
+                return [id, null] as const;
+              }
+            }))
+          : Promise.resolve([] as Array<readonly [string, any]>),
+      ]);
+      const followingSet = new Set(followingIds);
+      const profilesById = new Map<string, any>(authorProfiles);
+      const postsWithFollowState = posts.map((post: any) => {
+        const authorId = String(post.author_id || post.authorId || post.author?.id || '');
+        const profile = profilesById.get(authorId);
+        const name = `${profile?.first_name || ''} ${profile?.last_name || ''}`.trim();
+        return {
+          ...post,
+          author: {
+            ...(post.author || {}),
+            id: post.author?.id || authorId,
+            first_name: profile?.first_name || post.author?.first_name || '',
+            last_name: profile?.last_name || post.author?.last_name || '',
+            name: name || post.author?.name || '',
+            handle: profile?.username || post.author?.handle || post.author?.username || '',
+            avatar: profile?.avatar || post.author?.avatar || null,
+            isFollowing: hasProfilesRepo
+              ? !!authorId && followingSet.has(authorId)
+              : post.author?.isFollowing,
+          },
+        };
+      });
+      const payload = { posts: postsWithFollowState, ranked: !!(ranked && !before) };
       await cacheSetJson(cacheKey, payload, 20);
       res.json(payload);
     } catch (err: any) {
@@ -591,14 +630,59 @@ export function mountScaleRoutes(
   });
 
   // ---- Scale social graph ----
+  app.get('/api/scale/follow/:id', authMiddleware, async (req: AuthReq, res: Response) => {
+    if (!requireAuth(req, res)) return;
+    if (!canUseProfilesRepo()) {
+      res.status(503).json({ error: 'Scale mode required' });
+      return;
+    }
+    try {
+      const target = await getProfileById(req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Profile not found.' });
+        return;
+      }
+      const [followingIds, followers] = await Promise.all([
+        listFollowing(req.user!.id, 1000),
+        listFollowers(req.params.id),
+      ]);
+      res.json({
+        isFollowing: followingIds.includes(req.params.id),
+        target: { id: req.params.id, followersCount: followers.length },
+      });
+    } catch (error: any) {
+      console.error('[Scale follow] Follow state could not be loaded:', error?.message || error);
+      res.status(503).json({ error: 'Follow state could not be loaded. Please try again.' });
+    }
+  });
+
   app.post('/api/scale/follow/:id', authMiddleware, async (req: AuthReq, res: Response) => {
     if (!requireAuth(req, res)) return;
     if (!canUseProfilesRepo()) {
       res.status(503).json({ error: 'Scale mode required' });
       return;
     }
-    await follow(req.user!.id, req.params.id);
-    res.json({ success: true });
+    if (req.user!.id === req.params.id) {
+      res.status(400).json({ error: 'You cannot follow your own profile.' });
+      return;
+    }
+    try {
+      const target = await getProfileById(req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Profile not found.' });
+        return;
+      }
+      await follow(req.user!.id, req.params.id);
+      const followers = await listFollowers(req.params.id);
+      res.json({
+        success: true,
+        isFollowing: true,
+        target: { id: req.params.id, followersCount: followers.length },
+      });
+    } catch (error: any) {
+      console.error('[Scale follow] Follow write failed:', error?.message || error);
+      res.status(503).json({ error: 'Follow could not be saved. Please try again.' });
+    }
   });
 
   app.delete('/api/scale/follow/:id', authMiddleware, async (req: AuthReq, res: Response) => {
@@ -607,8 +691,27 @@ export function mountScaleRoutes(
       res.status(503).json({ error: 'Scale mode required' });
       return;
     }
-    await unfollow(req.user!.id, req.params.id);
-    res.json({ success: true });
+    if (req.user!.id === req.params.id) {
+      res.status(400).json({ error: 'You cannot unfollow your own profile.' });
+      return;
+    }
+    try {
+      const target = await getProfileById(req.params.id);
+      if (!target) {
+        res.status(404).json({ error: 'Profile not found.' });
+        return;
+      }
+      await unfollow(req.user!.id, req.params.id);
+      const followers = await listFollowers(req.params.id);
+      res.json({
+        success: true,
+        isFollowing: false,
+        target: { id: req.params.id, followersCount: followers.length },
+      });
+    } catch (error: any) {
+      console.error('[Scale follow] Unfollow write failed:', error?.message || error);
+      res.status(503).json({ error: 'Unfollow could not be saved. Please try again.' });
+    }
   });
 
   app.post('/api/scale/block/:id', authMiddleware, async (req: AuthReq, res: Response) => {

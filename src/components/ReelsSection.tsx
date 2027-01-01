@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios'
 import { fetchFeedPosts, uploadMediaFile } from '../lib/scaleClient';
 import {
-  Heart,
+  ThumbsUp,
   MessageCircle,
   Share2,
   Volume2,
@@ -358,7 +358,7 @@ export const ReelsSection: React.FC<Props> = ({ user, authToken, onShowToast, on
   }
 
   return (
-    <div className="relative max-w-lg mx-auto h-[calc(100vh-7rem)] md:h-[calc(100vh-5rem)] bg-black rounded-none sm:rounded-2xl overflow-hidden">
+    <div className="relative -mx-4 -mt-4 h-[calc(100vh-7rem)] w-[calc(100%+2rem)] max-w-none bg-black overflow-hidden sm:mx-auto sm:mt-0 sm:w-full sm:max-w-lg sm:rounded-2xl md:h-[calc(100vh-5rem)]">
       {/* Create button */}
       <button
         type="button"
@@ -425,8 +425,8 @@ export const ReelsSection: React.FC<Props> = ({ user, authToken, onShowToast, on
       {/* Side actions */}
       <div className="absolute right-3 bottom-28 z-20 flex flex-col items-center gap-4">
         <button type="button" onClick={() => react('like')} className="flex flex-col items-center gap-0.5 text-white">
-          <div className={`p-2.5 rounded-full bg-black/40 ${current?.isLiked ? 'text-red-500' : ''}`}>
-            <Heart size={26} className={current?.isLiked ? 'fill-current' : ''} />
+          <div className={`p-2.5 rounded-full bg-black/40 ${current?.isLiked ? 'text-blue-400' : ''}`}>
+            <ThumbsUp size={26} className={current?.isLiked ? 'fill-current' : ''} />
           </div>
           <span className="text-[11px] font-bold drop-shadow">{likes || ''}</span>
         </button>
