@@ -112,6 +112,44 @@ export function playRingtoneSound(): { stop: () => void } {
   };
 }
 
+/** Play a distinct outgoing call-progress tone while the other person is ringing. */
+export function playCallProgressSound(): { stop: () => void } {
+  const ctx = getAudioContext();
+  if (!ctx) return { stop: () => {} };
+
+  let isPlaying = true;
+  const playPulse = () => {
+    if (!isPlaying || ctx.state === 'closed') return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    try {
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(440, now);
+      gain.gain.setValueAtTime(0, now);
+      gain.gain.linearRampToValueAtTime(0.12, now + 0.04);
+      gain.gain.setValueAtTime(0.12, now + 0.38);
+      gain.gain.linearRampToValueAtTime(0, now + 0.44);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.45);
+    } catch (error) {
+      console.warn('Error playing outgoing call tone:', error);
+    }
+  };
+
+  playPulse();
+  const timerId = setInterval(playPulse, 3000);
+  return {
+    stop: () => {
+      isPlaying = false;
+      clearInterval(timerId);
+    },
+  };
+}
+
 /**
  * Play a pleasant message notification sound (WhatsApp/Telegram-like pop chime).
  */

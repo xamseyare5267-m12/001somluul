@@ -5,7 +5,7 @@ import { connectRealtime } from '../lib/realtimeClient';
 import { useLanguage } from './LanguageContext';
 import { AppLogo } from './AppLogo';
 import { 
-  Search, Send, Mic, MicOff, Phone, Video, Shield, User, MoreHorizontal, 
+  Search, Send, Mic, MicOff, Phone, PhoneCall, Video, Shield, User, MoreHorizontal,
   Smile, Paperclip, CheckCheck, Volume2, VideoOff, ScreenShare, 
   Info, ShieldAlert, BadgeInfo, Users, Check, Plus, MessageSquare, X, 
   Heart, Radio, Trash2, Edit2, MapPin, UserSquare, Star, CheckCircle, 
@@ -18,6 +18,7 @@ import { ChatRoom, ChatMessage, Story } from '../types';
 // Sound Utilities & Audio Recorder
 import { 
   playRingtoneSound, 
+  playCallProgressSound,
   playNotificationSound, 
   playCallConnectedSound, 
   playCallEndedSound 
@@ -63,7 +64,7 @@ interface MessengerStoryGroup {
 
 const normalizeMessageType = (value: unknown): ChatMessage['type'] => {
   if (value === 'audio' || value === 'voice_note') return 'voice';
-  if (value === 'text' || value === 'image' || value === 'video' || value === 'file' || value === 'voice' || value === 'location') {
+  if (value === 'text' || value === 'image' || value === 'video' || value === 'file' || value === 'voice' || value === 'location' || value === 'call') {
     return value;
   }
   return 'text';
@@ -278,6 +279,8 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
   const signalPollRef = useRef<any>(null);
   const callTimeoutRef = useRef<any>(null);
   const callSessionStartedAtRef = useRef<number>(0);
+  const callSessionIdRef = useRef<string>('');
+  const loggedCallSessionsRef = useRef<Set<string>>(new Set());
   const isCallerRef = useRef<boolean>(false);
   const activeCallRef = useRef<typeof activeCall>(null);
   activeCallRef.current = activeCall;
@@ -423,6 +426,44 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
     setCallAudioBlocked(false);
   };
 
+  const logMissedCall = (roomId: string, type: 'voice' | 'video') => {
+    const sessionId = callSessionIdRef.current;
+    if (!sessionId || loggedCallSessionsRef.current.has(sessionId)) return;
+    loggedCallSessionsRef.current.add(sessionId);
+
+    const id = `missed-call-${sessionId}`;
+    const content = type === 'video'
+      ? (language === 'so' ? '📹 Wicitaan muuqaal ah oo la seegay' : '📹 Missed video call')
+      : (language === 'so' ? '📞 Wicitaan cod ah oo la seegay' : '📞 Missed voice call');
+    const message: ChatMessage = {
+      id,
+      roomId,
+      senderId: user?.id || '',
+      senderName: `${user?.first_name || ''} ${user?.last_name || ''}`.trim(),
+      content,
+      type: 'call',
+      created_at: new Date().toISOString(),
+    };
+
+    setMessages((previous) => ({
+      ...previous,
+      [roomId]: [...(previous[roomId] || []), message],
+    }));
+
+    void sendChatMessage(roomId, { id, body: content, mediaType: 'call' }).catch((error) => {
+      console.error('Could not save missed-call message:', error);
+      setMessages((previous) => ({
+        ...previous,
+        [roomId]: (previous[roomId] || []).filter((item) => item.id !== id),
+      }));
+      loggedCallSessionsRef.current.delete(sessionId);
+      triggerAlert(
+        language === 'so' ? 'Wicitaanka la seegay lama kaydin karin.' : 'Could not save the missed-call record.',
+        'error'
+      );
+    });
+  };
+
   const startSignalPolling = (roomId: string) => {
     if (signalPollRef.current) clearInterval(signalPollRef.current);
     signalPollRef.current = setInterval(async () => {
@@ -440,6 +481,10 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
           }
 
           if (s.type === 'hangup') {
+            const outgoingCall = activeCallRef.current;
+            if (isCallerRef.current && outgoingCall?.status === 'ringing') {
+              logMissedCall(roomId, outgoingCall.type);
+            }
             // peer hung up or cancelled ring — cleanup without sending another hangup
             if (callTimeoutRef.current) { clearTimeout(callTimeoutRef.current); callTimeoutRef.current = null; }
             if (ringtoneControllerRef.current) { try { ringtoneControllerRef.current.stop(); } catch(_){} ringtoneControllerRef.current = null; }
@@ -587,6 +632,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
     cleanupMediaOnly();
     isCallerRef.current = true;
     callSessionStartedAtRef.current = Date.now();
+    callSessionIdRef.current = crypto.randomUUID();
     const peerUserId = resolvePeerUserId(activeRoom);
     if (!peerUserId) {
       triggerAlert(
@@ -597,7 +643,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
     }
 
     try {
-      ringtoneControllerRef.current = playRingtoneSound();
+      ringtoneControllerRef.current = playCallProgressSound();
     } catch (_) {}
 
     setActiveCall({
@@ -650,7 +696,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
       callTimeoutRef.current = setTimeout(() => {
         const st = peerConnectionRef.current?.connectionState;
         if (st !== 'connected') {
-          handleEndCall(true, true);
+          handleEndCall(true);
         }
       }, 60000);
     } catch (err: any) {
@@ -753,8 +799,9 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
 
   const handleEndCall = (isUnanswered: boolean | React.SyntheticEvent = false, fromPeer = false) => {
     const unansweredFlag = typeof isUnanswered === 'boolean' ? isUnanswered : false;
-    const roomId = activeCall?.room?.id || activeRoomId;
-    const peerUserId = resolvePeerUserId(activeCall?.room || rooms.find((r) => r.id === activeRoomId));
+    const endingCall = activeCallRef.current || activeCall;
+    const roomId = endingCall?.room?.id || activeRoomId;
+    const peerUserId = resolvePeerUserId(endingCall?.room || rooms.find((r) => r.id === activeRoomId));
 
     if (!fromPeer && authToken && roomId) {
       sendWebrtcSignal({
@@ -762,6 +809,10 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
         type: 'hangup',
         targetUserId: peerUserId || undefined,
       }).catch((error) => console.warn('Call end signaling failed:', error));
+    }
+
+    if (unansweredFlag && isCallerRef.current && endingCall?.status === 'ringing' && roomId) {
+      logMissedCall(roomId, endingCall.type);
     }
 
     cleanupMediaOnly();
@@ -2167,7 +2218,37 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                         )}
 
                         {/* Speech Bubble */}
-                        <div className={`relative rounded-2xl p-3 text-xs leading-relaxed shadow-xs ${isMe ? 'rounded-br-sm bg-[#0866ff] text-white' : 'rounded-bl-sm bg-[#202127] text-gray-100'}`}>
+                        <div className={`relative rounded-2xl text-xs leading-relaxed shadow-xs ${m.type === 'call' ? 'bg-transparent p-0 shadow-none' : 'p-3'} ${m.type !== 'call' && isMe ? 'rounded-br-sm bg-[#0866ff] text-white' : m.type !== 'call' ? 'rounded-bl-sm bg-[#202127] text-gray-100' : ''}`}>
+                          {m.type === 'call' && (
+                            <div className="flex min-w-56 items-center gap-3 rounded-2xl border border-white/10 bg-[#202127] p-3 text-white shadow-sm">
+                              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-red-500/15 text-red-400">
+                                <PhoneCall size={18} />
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <p className="font-semibold">
+                                  {language === 'so' ? 'Wicitaan la seegay' : 'Missed call'}
+                                </p>
+                                <p className="mt-0.5 text-[10px] text-gray-400">
+                                  {m.content.toLowerCase().includes('video') || m.content.includes('muuqaal')
+                                    ? (language === 'so' ? 'Wicitaan muuqaal' : 'Video call')
+                                    : (language === 'so' ? 'Wicitaan cod' : 'Voice call')}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleStartCall(
+                                  m.content.toLowerCase().includes('video') || m.content.includes('muuqaal')
+                                    ? 'video'
+                                    : 'voice'
+                                )}
+                                className="flex shrink-0 items-center gap-1.5 rounded-full bg-green-600 px-3 py-2 text-[10px] font-bold text-white hover:bg-green-500"
+                                aria-label={language === 'so' ? 'Dib u wac' : 'Call back'}
+                              >
+                                <Phone size={13} />
+                                {language === 'so' ? 'Dib u wac' : 'Call back'}
+                              </button>
+                            </div>
+                          )}
                           
                           {/* File sharing attachment template with realistic download/preview features (Module 6) */}
                           {m.type === 'file' && (
@@ -2217,7 +2298,7 @@ export const MessengerSection: React.FC<MessengerSectionProps> = ({ user, authTo
                             />
                           ) : (
                             /* Render default text — never show raw e2e ciphertext */
-                            m.type !== 'file' && m.type !== 'location' && m.type !== 'image' && (
+                            m.type !== 'file' && m.type !== 'location' && m.type !== 'image' && m.type !== 'call' && (
                               <p className="whitespace-pre-wrap break-words">
                                 {(m.content || '').startsWith('e2e:')
                                   ? (language === 'so' ? '🔒 Fariin la ilaaliyay' : '🔒 Protected message')

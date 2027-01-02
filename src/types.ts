@@ -168,7 +168,7 @@ export interface ChatMessage {
   content: string;
   body?: string;
   text?: string;
-  type: 'text' | 'image' | 'video' | 'file' | 'voice' | 'location';
+  type: 'text' | 'image' | 'video' | 'file' | 'voice' | 'location' | 'call';
   mediaUrl?: string;
   media_url?: string;
   mediaType?: string;
